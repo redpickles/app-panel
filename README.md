@@ -2,7 +2,7 @@
 
 A lightweight, ultra-fast, auto-hiding secondary dock/launchbar for Windows 11, built with **Python + PySide6** and the built-in `ctypes` Win32 API. No Rust, no C++ compiler, no Visual Studio Build Tools — everything installs from standard pre-compiled wheels.
 
-The dock sticks to the **outer right edge of the rightmost monitor** and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`, in a fixed order. It never populates with arbitrary open windows.
+The dock sticks to the **outer right edge of the rightmost monitor** and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`. It never populates with arbitrary open windows.
 
 ## Features
 
@@ -10,6 +10,7 @@ The dock sticks to the **outer right edge of the rightmost monitor** and behaves
 - **Anti-scrollbar / anti-close-button protection** — the trigger zone covers only the middle 50% of the monitor's height, and the dock never triggers while a mouse button is held down (scrollbar drags, window-control clicks).
 - **Dynamic multi-monitor support** — monitor bounds are queried live via `EnumDisplayMonitors` / `GetMonitorInfoW`; nothing is hardcoded, and DPI scaling is handled.
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
+- **Drag to reorder** — press an icon and drag it up or down to rearrange the dock; the icon moves live under the cursor and the new order is written back to `config.json` immediately. A plain click (movement under 6 px) still launch-or-switches, and the dock never retracts mid-drag.
 - **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel) and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the left side only** (the right edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
@@ -67,7 +68,7 @@ A `match` entry naming the real target process also works, but be careful with g
 
 Note: launching a `.bat` from the dock may open a console window, since the dock itself runs without one.
 
-Icons are rendered in the exact order listed. You can also add or remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); changes are saved to `config.json` immediately and take effect without a restart.
+Icons are rendered in the order listed in `config.json`. You can also reorder them by dragging icons up or down in the dock, or add/remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); all changes are saved to `config.json` immediately and take effect without a restart.
 
 ## Behavior details
 
@@ -76,7 +77,8 @@ Icons are rendered in the exact order listed. You can also add or remove entries
 - **Drag suppression:** while the left or right mouse button is held (`GetAsyncKeyState`), the dock never triggers.
 - **Hidden state:** the window is fully hidden, so it never intercepts clicks meant for underlying scrollbars or window controls.
 - **Retraction:** once open, the dock stays while the cursor is within the dock bounds (+10 px); 250 ms after leaving, it slides out and hides.
-- **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change.
+- **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change. The pill travels with its icon when you reorder.
+- **Drag reorder:** pressing an icon and moving it ≥ 6 px starts a drag (the cursor changes to a move cursor); the icon jumps to whichever row the cursor crosses. Releasing saves the new order to `config.json`; the click that ends the drag never launches the app. The dock stays open while dragging even if the cursor briefly leaves its bounds.
 - **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
 - **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
 

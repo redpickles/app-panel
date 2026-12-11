@@ -2,7 +2,8 @@
 
 A curated launchbar / app switcher that sticks to the outer right edge of
 the rightmost monitor. It never populates with arbitrary running windows:
-only the programs listed in ``config.json`` are shown, in a fixed order.
+only the programs listed in ``config.json`` are shown, and their order can
+be rearranged by dragging icons up or down (persisted to ``config.json``).
 
 Run with ``launch.bat`` (or ``venv\\Scripts\\pythonw.exe main.py``).
 """
@@ -43,7 +44,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.2"
+__version__ = "0.1.1.3"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -178,11 +179,55 @@ class _Panel(QWidget):
 
 
 class _AppButton(QToolButton):
-    """Dock icon button. Right-click opens a per-app context menu."""
+    """Dock icon button.
+
+    Left-click launches-or-switches; press-and-drag vertically reorders the
+    icons (the dock reorders live under the cursor). Right-click opens a
+    per-app context menu.
+    """
+
+    DRAG_THRESHOLD_PX = 6  # movement before a press becomes a reorder drag
 
     def __init__(self, entry: dict, parent=None):
         super().__init__(parent)
         self._entry = entry
+        self._press_pos: QPoint | None = None
+        self._dragging = False
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.globalPos()
+            self._dragging = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        dock = self.window()
+        if not self._dragging and self._press_pos is not None:
+            delta = event.globalPos() - self._press_pos
+            if delta.manhattanLength() >= self.DRAG_THRESHOLD_PX and hasattr(
+                dock, "_begin_drag"
+            ):
+                self._dragging = True
+                dock._begin_drag(self, event.globalPos())
+        if self._dragging:
+            dock._update_drag(event.globalPos())
+            return  # don't let the button treat this as a hover move
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging:
+            # super() resets the button's pressed state and emits clicked;
+            # the dock ignores that click while the drag is still active,
+            # then the reorder is finalized.
+            super().mouseReleaseEvent(event)
+            self._dragging = False
+            self._press_pos = None
+            dock = self.window()
+            if hasattr(dock, "_end_drag"):
+                dock._end_drag()
+            return
+        self._press_pos = None
+        super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event) -> None:
         dock = self.window()
@@ -221,6 +266,9 @@ class AppPanelDock(QWidget):
         self._panel_left = self._panel_right = 0
         self._panel_top = self._panel_bottom = 0
         self._items: list[tuple[QWidget, QLabel, dict]] = []
+        self._drag_entry: dict | None = None
+        self._drag_button: _AppButton | None = None
+        self._drag_start_ids: list[int] = []
 
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -292,7 +340,7 @@ class AppPanelDock(QWidget):
         button.setCursor(Qt.PointingHandCursor)
         button.setToolTip(entry["name"])
         button.clicked.connect(
-            lambda _checked=False, e=entry: self._launch_or_switch(e)
+            lambda _checked=False, e=entry: self._on_icon_clicked(e)
         )
 
         row_layout.addStretch(1)
@@ -306,6 +354,71 @@ class AppPanelDock(QWidget):
         row, pill, _button = self._make_row(entry)
         self._layout.insertWidget(self._layout.count() - 1, row)
         self._items.append((row, pill, entry))
+
+    # -- drag to reorder ------------------------------------------------------
+    def _begin_drag(self, button: _AppButton, global_pos: QPoint) -> None:
+        """Start a reorder drag for the pressed icon button."""
+        self._drag_entry = button._entry
+        self._drag_button = button
+        self._drag_start_ids = [id(e) for e in self._entries]
+        button.setCursor(Qt.SizeAllCursor)
+        self._update_drag(global_pos)
+
+    def _update_drag(self, global_pos: QPoint) -> None:
+        """Move the dragged icon to whichever row sits under the cursor.
+
+        Rows are moved live as the cursor crosses them, so the drag feels
+        direct; crossing back over a row moves the icon again.
+        """
+        if self._drag_entry is None:
+            return
+        target = None
+        for row, _pill, entry in self._items:
+            if entry is self._drag_entry:
+                continue
+            top = row.mapToGlobal(QPoint(0, 0)).y()
+            if top <= global_pos.y() < top + row.height():
+                target = entry
+                break
+        if target is not None:
+            self._move_item(self._drag_entry, self._index_of(target))
+
+    def _end_drag(self) -> None:
+        """Finalize a reorder drag and persist the new order if it changed."""
+        if self._drag_entry is None:
+            return
+        if self._drag_button is not None:
+            self._drag_button.setCursor(Qt.PointingHandCursor)
+        changed = [id(e) for e in self._entries] != self._drag_start_ids
+        self._drag_entry = None
+        self._drag_button = None
+        self._drag_start_ids = []
+        if changed:
+            save_config(self._entries)
+
+    def _index_of(self, entry: dict) -> int:
+        for i, (_row, _pill, e) in enumerate(self._items):
+            if e is entry:
+                return i
+        return -1
+
+    def _move_item(self, entry: dict, target_index: int) -> None:
+        """Move ``entry`` to ``target_index`` in the layout and entry lists.
+
+        The row widget (and its active-state pill) travels with the entry, so
+        the pill always stays glued to the same app. The layout is
+        ``[stretch, row0..rowN, stretch]``; item ``i`` lives at layout index
+        ``i + 1``.
+        """
+        idx = self._index_of(entry)
+        if idx < 0 or idx == target_index:
+            return
+        row, pill, _e = self._items.pop(idx)
+        self._entries.pop(idx)
+        self._layout.removeWidget(row)
+        self._items.insert(target_index, (row, pill, entry))
+        self._entries.insert(target_index, entry)
+        self._layout.insertWidget(target_index + 1, row)
 
     @staticmethod
     def _icon_for(entry: dict) -> QIcon:
@@ -381,6 +494,11 @@ class AppPanelDock(QWidget):
             self._dwell_start = None
 
     def _poll_visible(self, now: float) -> None:
+        if self._drag_entry is not None:
+            # Never retract while the user is mid-drag, even if the cursor
+            # briefly leaves the dock bounds.
+            self._retract_at = None
+            return
         x, y = win32.get_cursor_pos()
         buf = RETRACT_BUFFER_PX
         inside = (
@@ -427,6 +545,12 @@ class AppPanelDock(QWidget):
             self._state = "visible"
 
     # -- launch / switch ------------------------------------------------------
+    def _on_icon_clicked(self, entry: dict) -> None:
+        """Handle an icon click, ignoring the click that ends a reorder drag."""
+        if self._drag_entry is not None:
+            return
+        self._launch_or_switch(entry)
+
     def _launch_or_switch(self, entry: dict) -> None:
         candidates = [entry["resolved"], *entry["match"], entry["exe"]]
         hwnd = win32.find_window_for_exe(candidates)

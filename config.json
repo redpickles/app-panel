@@ -6,28 +6,17 @@
       "title": "OmniHub"
     },
     {
+      "name": "clipster",
+      "exe": "D:/Han/Apps/Office/clipster/clipster.bat",
+      "title": "Advanced Clipboard Manager"
+    },
+    {
       "name": "File Explorer",
       "exe": "explorer.exe"
     },
     {
       "name": "Notepad",
       "exe": "notepad.exe"
-    },
-    {
-      "name": "Windows Terminal",
-      "exe": "wt.exe",
-      "match": [
-        "WindowsTerminal.exe"
-      ]
-    },
-    {
-      "name": "Paint",
-      "exe": "mspaint.exe"
-    },
-    {
-      "name": "clipster",
-      "exe": "D:/Han/Apps/Office/clipster/clipster.bat",
-      "title": "Advanced Clipboard Manager"
     }
   ]
 }
