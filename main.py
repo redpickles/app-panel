@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.3"
+__version__ = "0.1.1.5"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -58,6 +58,7 @@ ICON_SIZE = 32                 # icon size in logical px
 CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
 ACTIVE_POLL_MS = 1500          # "is this app running?" refresh interval
+TOOLTIP_DELAY_MS = 400         # hover time before an icon tooltip appears
 
 PILL_ACTIVE = "background-color: #4cc2ff; border-radius: 2px;"
 PILL_IDLE = "background: transparent;"
@@ -178,6 +179,43 @@ class _Panel(QWidget):
         painter.drawPath(path)
 
 
+class _HoverTip(QLabel):
+    """Topmost hover tooltip drawn beside a dock icon.
+
+    Qt's built-in tooltip is an ordinary popup positioned below the icon --
+    inside this always-on-top dock's own rectangle -- so it renders behind
+    the topmost panel and is never visible. We draw our own topmost label
+    and place it clear of the dock's left edge instead.
+    """
+
+    def __init__(self):
+        super().__init__(None)
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+        )
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet(
+            "background-color: rgba(30, 30, 32, 245); color: #f2f2f2; "
+            "border: 1px solid rgba(255, 255, 255, 50); border-radius: 6px;"
+        )
+        self.hide()
+
+    def show_at(self, text: str, right_x: int, center_y: int) -> None:
+        """Show ``text`` with its right edge at ``right_x`` and vertical
+        centre at ``center_y`` (global logical coordinates)."""
+        self.setText(text)
+        fm = self.fontMetrics()
+        self.setFixedSize(
+            max(fm.horizontalAdvance(text) + 20, 48),
+            max(fm.height() + 12, 26),
+        )
+        self.move(right_x - self.width(), center_y - self.height() // 2)
+        self.show()
+        self.raise_()
+
+
 class _AppButton(QToolButton):
     """Dock icon button.
 
@@ -229,6 +267,18 @@ class _AppButton(QToolButton):
         self._press_pos = None
         super().mouseReleaseEvent(event)
 
+    def enterEvent(self, event) -> None:
+        dock = self.window()
+        if hasattr(dock, "_schedule_tip"):
+            dock._schedule_tip(self._entry, self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        dock = self.window()
+        if hasattr(dock, "_cancel_tip"):
+            dock._cancel_tip()
+        super().leaveEvent(event)
+
     def contextMenuEvent(self, event) -> None:
         dock = self.window()
         if not hasattr(dock, "_set_title"):
@@ -269,6 +319,13 @@ class AppPanelDock(QWidget):
         self._drag_entry: dict | None = None
         self._drag_button: _AppButton | None = None
         self._drag_start_ids: list[int] = []
+        self._tip = _HoverTip()
+        self._tip_text = ""
+        self._tip_button: _AppButton | None = None
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(TOOLTIP_DELAY_MS)
+        self._tip_timer.timeout.connect(self._show_tip)
 
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -338,7 +395,8 @@ class AppPanelDock(QWidget):
         button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         button.setAutoRaise(True)
         button.setCursor(Qt.PointingHandCursor)
-        button.setToolTip(entry["name"])
+        # The hover tooltip is drawn by the dock (_HoverTip) so it can be
+        # topmost and positioned clear of the dock; see _schedule_tip.
         button.clicked.connect(
             lambda _checked=False, e=entry: self._on_icon_clicked(e)
         )
@@ -355,9 +413,32 @@ class AppPanelDock(QWidget):
         self._layout.insertWidget(self._layout.count() - 1, row)
         self._items.append((row, pill, entry))
 
+    # -- hover tooltip --------------------------------------------------------
+    def _schedule_tip(self, entry: dict, button: _AppButton) -> None:
+        """Start the hover delay for ``entry``'s icon tooltip."""
+        self._cancel_tip()
+        self._tip_text = entry.get("title") or entry["name"]
+        self._tip_button = button
+        self._tip_timer.start()
+
+    def _show_tip(self) -> None:
+        """Place the tooltip just left of the dock, centred on its icon."""
+        button = self._tip_button
+        if button is None or not self.isVisible():
+            return
+        center_y = button.mapToGlobal(QPoint(0, 0)).y() + button.height() // 2
+        dock_left = self.mapToGlobal(QPoint(0, 0)).x()
+        self._tip.show_at(self._tip_text, dock_left - 8, center_y)
+
+    def _cancel_tip(self) -> None:
+        self._tip_timer.stop()
+        self._tip_button = None
+        self._tip.hide()
+
     # -- drag to reorder ------------------------------------------------------
     def _begin_drag(self, button: _AppButton, global_pos: QPoint) -> None:
         """Start a reorder drag for the pressed icon button."""
+        self._cancel_tip()
         self._drag_entry = button._entry
         self._drag_button = button
         self._drag_start_ids = [id(e) for e in self._entries]
@@ -529,6 +610,7 @@ class AppPanelDock(QWidget):
     def _retract(self) -> None:
         if self._state not in ("visible", "opening"):
             return
+        self._cancel_tip()
         self._state = "closing"
         self._retract_at = None
         self._animation.setDirection(QAbstractAnimation.Backward)
@@ -539,6 +621,7 @@ class AppPanelDock(QWidget):
 
     def _on_animation_finished(self) -> None:
         if self._slide <= 0.0:
+            self._cancel_tip()
             self.hide()
             self._state = "hidden"
         else:

@@ -46,11 +46,11 @@ venv\Scripts\pythonw.exe main.py
 
 | Field | Required | Description |
 |---|---|---|
-| `name` | no | Label shown as the icon tooltip. Defaults to the executable name. |
+| `name` | no | Display label. Defaults to the executable name. Shown as the icon tooltip when `title` is not set. |
 | `exe` | yes | Executable path or name. Absolute paths, bare names on `PATH` (e.g. `wt.exe`), and `%SystemRoot%\System32` names all work. |
 | `icon` | no | Path to a custom icon file. When omitted, the dock looks for an icon **next to `exe`**: first an `.ico` with the same base name (`app.bat` → `app.ico`), then a generic `favicon.ico` in the same folder; if neither exists, it falls back to the native Windows icon of the executable. |
 | `match` | no | Extra process names to consider when checking whether the app is already running. Use this for stub launchers (e.g. `calc.exe` actually starts `Calculator.exe`). |
-| `title` | **required for `.bat`/`.cmd`** | Window title used for switch-to-running and the running indicator. Matched case-insensitively against visible window titles. **Required** for batch/script launchers — their real process is `cmd.exe`/`python.exe` (shared with other programs), so without a title, click-again relaunches instead of switching. Set it via the icon's right-click → **Set Title**, or edit `config.json`. Optional for plain `.exe` entries (process-name matching usually suffices). |
+| `title` | **required for `.bat`/`.cmd`** | Window title used for switch-to-running, the running indicator, and the icon's tooltip. Matched case-insensitively against visible window titles. **Required** for batch/script launchers — their real process is `cmd.exe`/`python.exe` (shared with other programs), so without a title, click-again relaunches instead of switching. Set it via the icon's right-click → **Set Title**, or edit `config.json`. Optional for plain `.exe` entries (process-name matching usually suffices). |
 
 ### Scripts / batch files (`.bat`, `.cmd`)
 
@@ -79,6 +79,7 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 - **Retraction:** once open, the dock stays while the cursor is within the dock bounds (+10 px); 250 ms after leaving, it slides out and hides.
 - **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change. The pill travels with its icon when you reorder.
 - **Drag reorder:** pressing an icon and moving it ≥ 6 px starts a drag (the cursor changes to a move cursor); the icon jumps to whichever row the cursor crosses. Releasing saves the new order to `config.json`; the click that ends the drag never launches the app. The dock stays open while dragging even if the cursor briefly leaves its bounds.
+- **Icon tooltip:** hovering an icon for ~400 ms shows a small label to the left of the dock with the entry's configured title (falling back to its display name). The tooltip is a custom topmost label — the dock itself is always-on-top, which would hide a standard Qt tooltip behind the panel. It disappears when you move away, retract, or start a drag.
 - **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
 - **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
 

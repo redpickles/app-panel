@@ -13,10 +13,6 @@
     {
       "name": "File Explorer",
       "exe": "explorer.exe"
-    },
-    {
-      "name": "Notepad",
-      "exe": "notepad.exe"
     }
   ]
 }
