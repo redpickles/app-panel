@@ -1,0 +1,341 @@
+"""Win32 helpers for App Panel.
+
+Pure ``ctypes`` bindings -- no compiled extensions, no Visual Studio Build
+Tools required. Everything here runs against the standard Windows API
+shipped with the OS.
+
+All coordinates returned by these helpers are in **physical pixels** (the
+process is per-monitor DPI aware because PySide6/Qt sets that at startup),
+so they line up with ``EnumDisplayMonitors`` / ``GetCursorPos`` results.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import subprocess
+from ctypes import wintypes
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+dwmapi = ctypes.windll.dwmapi
+gdi32 = ctypes.windll.gdi32
+
+# --- constants -------------------------------------------------------------
+SW_RESTORE = 9
+SWP_NOACTIVATE = 0x0010
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_CLOAKED = 14
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
+
+VK_LBUTTON = 0x01
+VK_RBUTTON = 0x02
+
+#: Width (px) of the trigger strip along the outer edge of the right monitor.
+HOTZONE_PX = 2
+
+
+# --- structures -----------------------------------------------------------
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+        ("szDevice", wintypes.WCHAR * 32),
+    ]
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),  # ULONG_PTR
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+# --- monitor / cursor helpers ---------------------------------------------
+def get_rightmost_monitor() -> dict | None:
+    """Return the bounding box of the rightmost monitor in physical pixels.
+
+    Result keys: ``left``, ``top``, ``right``, ``bottom``, ``device``.
+    Uses the virtual-screen metrics plus ``MonitorFromPoint`` /
+    ``GetMonitorInfoW`` so no pixel coordinates are ever hardcoded.
+    """
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    if vw <= 0 or vh <= 0:
+        return None
+
+    best: dict | None = None
+    seen: set[int] = set()
+    # Sample the right edge at several heights so monitors of differing
+    # heights are all considered; the one with the largest right wins.
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        point = wintypes.POINT(vx + vw - 1, vy + int(vh * frac))
+        hmon = user32.MonitorFromPoint(point, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon or int(hmon) in seen:
+            continue
+        seen.add(int(hmon))
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            continue
+        rect = info.rcMonitor
+        if best is None or rect.right > best["right"]:
+            best = {
+                "left": rect.left,
+                "top": rect.top,
+                "right": rect.right,
+                "bottom": rect.bottom,
+                "device": info.szDevice,
+            }
+    return best
+
+
+def get_monitor_dpi(device: str) -> float:
+    """Physical DPI of the monitor identified by its device path.
+
+    Returns ``dpi / 96`` (the scale factor Qt would report for that
+    monitor), or 1.0 if the query fails.
+    """
+    LOGPIXELSX = 88
+    hdc = gdi32.CreateDCW("DISPLAY", device, None, None)
+    if not hdc:
+        return 1.0
+    try:
+        dpi = gdi32.GetDeviceCaps(hdc, LOGPIXELSX)
+        return dpi / 96.0 if dpi else 1.0
+    finally:
+        gdi32.DeleteDC(hdc)
+
+
+def get_cursor_pos() -> tuple[int, int]:
+    """Physical-pixel cursor position."""
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
+def is_mouse_button_held() -> bool:
+    """True while the left or right mouse button is physically held down.
+
+    Used to suppress the dock while the user drags a scrollbar or selects
+    text near the screen edge.
+    """
+    return bool(
+        (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
+        or (user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
+    )
+
+
+def get_window_rect(hwnd) -> tuple[int, int, int, int]:
+    """Physical-pixel bounds of a native window."""
+    rect = wintypes.RECT()
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def set_window_pos(hwnd, x: int, y: int, w: int, h: int) -> None:
+    """Move/resize a native window using physical pixel coordinates."""
+    user32.SetWindowPos(
+        ctypes.c_void_p(hwnd),
+        ctypes.c_void_p(-1),  # HWND_TOPMOST
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE,
+    )
+
+
+# --- window / process enumeration -----------------------------------------
+def get_process_image_name(pid: int) -> str:
+    """Full executable path for ``pid`` (empty string if unavailable)."""
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        ok = kernel32.QueryFullProcessImageNameW(
+            handle, 0, buf, ctypes.byref(size)
+        )
+        return buf.value if ok else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def iter_top_windows(exclude_hwnd=None) -> list[tuple[int, int, str]]:
+    """Return ``(hwnd, pid, exe_path)`` for visible top-level windows.
+
+    Skips the shell window, tool windows and DWM-cloaked (hidden UWP)
+    windows so results behave like real, user-visible apps.
+    """
+    user32.GetShellWindow.restype = wintypes.HWND
+    shell = user32.GetShellWindow()
+    results: list[tuple[int, int, str]] = []
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _callback(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if shell and int(hwnd) == int(shell):
+            return True
+        if exclude_hwnd is not None and int(hwnd) == int(exclude_hwnd):
+            return True
+        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if ex_style & WS_EX_TOOLWINDOW:
+            return True
+        cloaked = wintypes.DWORD(1)
+        dwmapi.DwmGetWindowAttribute(
+            ctypes.c_void_p(hwnd), DWMWA_CLOAKED, ctypes.byref(cloaked), 4
+        )
+        if cloaked.value:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        results.append((int(hwnd), pid.value, get_process_image_name(pid.value)))
+        return True
+
+    user32.EnumWindows(enum_proc(_callback), 0)
+    return results
+
+
+def find_window_for_exe(candidates) -> int | None:
+    """Find a visible window whose process matches one of ``candidates``.
+
+    ``candidates`` is a string or list of executable paths/names; matching
+    is done on the executable base name, case-insensitively.
+    """
+    if isinstance(candidates, str):
+        candidates = [candidates]
+    names = {os.path.basename(c).lower() for c in candidates if c}
+    if not names:
+        return None
+    for hwnd, _pid, image in iter_top_windows():
+        if image and os.path.basename(image).lower() in names:
+            return hwnd
+    return None
+
+
+def get_window_title(hwnd) -> str:
+    """Window text/title of ``hwnd`` (empty string on failure)."""
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(ctypes.c_void_p(hwnd), buf, len(buf))
+    return buf.value
+
+
+def find_window_for_title(title: str) -> int | None:
+    """Find a visible top-level window whose title matches case-insensitively."""
+    if not title:
+        return None
+    want = title.strip().lower()
+    for hwnd, _pid, _image in iter_top_windows():
+        if get_window_title(hwnd).strip().lower() == want:
+            return hwnd
+    return None
+
+
+def list_window_titles() -> set[str]:
+    """Lowercased titles of all visible top-level windows."""
+    return {get_window_title(h).strip().lower() for h, _p, _i in iter_top_windows()}
+
+
+def restore_and_focus(hwnd) -> None:
+    """Un-minimize (if needed) and bring a window to the foreground."""
+    h = ctypes.c_void_p(hwnd)
+    if user32.IsIconic(h):
+        user32.ShowWindow(h, SW_RESTORE)
+    user32.BringWindowToTop(h)
+    user32.SetForegroundWindow(h)
+
+
+def get_running_process_names() -> set[str]:
+    """Set of lowercased executable file names currently running."""
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == -1:
+        return set()
+    names: set[str] = set()
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                names.add(entry.szExeFile.lower())
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return names
+
+
+def apply_dwm_styles(hwnd) -> None:
+    """Best-effort Windows 11 dark title bar for ``hwnd``.
+
+    Older Windows builds simply ignore the unsupported attribute. The DWM
+    acrylic backdrop (``DWMWA_SYSTEMBACKDROP_TYPE``) is deliberately NOT
+    used: it paints a square tinted rectangle behind the window, whose
+    square edges show through the panel's rounded corners against light
+    backgrounds.
+    """
+    h = ctypes.c_void_p(hwnd)
+    try:
+        dark = wintypes.BOOL(1)
+        dwmapi.DwmSetWindowAttribute(
+            h,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            ctypes.byref(dark),
+            ctypes.sizeof(dark),
+        )
+    except Exception:
+        pass
+
+
+# --- launch helpers ---------------------------------------------------------
+def resolve_exe(name_or_path: str) -> str:
+    """Resolve a config ``exe`` value to a launchable path.
+
+    Supports absolute paths, bare names found on ``PATH`` (e.g. ``wt.exe``)
+    and bare names that live in ``%SystemRoot%\\System32``.
+    """
+    path = os.path.expandvars(name_or_path)
+    if os.path.isabs(path) and os.path.exists(path):
+        return path
+    found = shutil.which(path)
+    if found:
+        return found
+    candidate = os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", path
+    )
+    if os.path.exists(candidate):
+        return candidate
+    return path
+
+
+def launch(exe_path: str) -> bool:
+    """Start ``exe_path`` detached; returns False if it could not start."""
+    try:
+        subprocess.Popen([exe_path], close_fds=True)
+        return True
+    except OSError:
+        return False
