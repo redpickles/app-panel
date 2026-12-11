@@ -14,13 +14,6 @@
       "exe": "notepad.exe"
     },
     {
-      "name": "Calculator",
-      "exe": "calc.exe",
-      "match": [
-        "Calculator.exe"
-      ]
-    },
-    {
       "name": "Windows Terminal",
       "exe": "wt.exe",
       "match": [
@@ -33,7 +26,8 @@
     },
     {
       "name": "clipster",
-      "exe": "D:/Han/Apps/Office/clipster/clipster.bat"
+      "exe": "D:/Han/Apps/Office/clipster/clipster.bat",
+      "title": "Advanced Clipboard Manager"
     }
   ]
 }

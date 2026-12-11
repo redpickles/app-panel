@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QAbstractAnimation,
     QFileInfo,
+    QPoint,
     Property,
     QSize,
     QTimer,
@@ -29,8 +30,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFileIconProvider,
+    QDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QMenu,
     QToolButton,
     QVBoxLayout,
@@ -39,7 +43,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.0"
+__version__ = "0.1.1.2"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -182,9 +186,13 @@ class _AppButton(QToolButton):
 
     def contextMenuEvent(self, event) -> None:
         dock = self.window()
-        if not hasattr(dock, "_remove_entry"):
+        if not hasattr(dock, "_set_title"):
             return
         menu = QMenu(self)
+        menu.addAction("Set Title").triggered.connect(
+            lambda: dock._set_title(self._entry)
+        )
+        menu.addSeparator()
         menu.addAction("Remove from panel").triggered.connect(
             lambda: dock._remove_entry(self._entry)
         )
@@ -490,6 +498,53 @@ class AppPanelDock(QWidget):
         self._entries.append(entry)
         save_config(self._entries)
         self._append_row(entry)
+        self._refresh_active_state()
+
+    def _set_title(self, entry: dict) -> None:
+        """Prompt for the entry's window title and persist it.
+
+        The title lets the dock recognize the running instance of a launcher
+        (typically a ``.bat``/``.cmd``) whose process can't be matched by name,
+        so click-again switches to it instead of relaunching.
+
+        The prompt is raised above the topmost dock and centered on the monitor
+        that holds the dock, so it is never clipped by the screen edge or hidden
+        behind the dock. Hover-retract is frozen while it is open, so the dock
+        doesn't retract underneath it (hiding the dock would also hide its owned
+        dialog).
+        """
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("Set Title")
+        dialog.setLabelText("Window title to match (launch-or-switch):")
+        dialog.setTextValue(entry.get("title", ""))
+        dialog.setTextEchoMode(QLineEdit.Normal)
+        # Keep the prompt above the topmost dock rather than behind it.
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+
+        # Center on the monitor that contains the dock so the dialog sits fully
+        # on-screen and clear of the dock's right-edge strip.
+        anchor = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        dialog.adjustSize()
+        hint = dialog.sizeHint()
+        dialog.move(
+            avail.center().x() - hint.width() // 2,
+            avail.center().y() - hint.height() // 2,
+        )
+
+        was_running = self._poll_timer.isActive()
+        if was_running:
+            self._poll_timer.stop()
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            if was_running:
+                self._poll_timer.start()
+        if not accepted:
+            return
+        entry["title"] = dialog.textValue().strip()
+        save_config(self._entries)
         self._refresh_active_state()
 
     def _remove_entry(self, entry: dict) -> None:

@@ -12,11 +12,11 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 ### Files
 - `main.py` — dock window, polling state machine, slide animation, launch/switch, active-pill, runtime add/remove, `--selftest`.
 - `win32_utils.py` — ctypes helpers: monitors, cursor, mouse-button state, window/process/title enumeration, DWM dark mode, icon/exe resolution, launch.
-- `config.json` — curated program list (6 entries: user's OmniHub `.bat` + 5 samples).
+- `config.json` — curated program list (6 entries: user's OmniHub + clipster `.bat` launchers + 4 sample `.exe` apps).
 - `requirements.txt`, `launch.bat`, `venv/`.
 
 ## Status & Constraints
-- Complete and verified. `main.py --selftest` passes; reveal/retract/positioning verified on a dual-monitor setup (right monitor 2560×1080 at x=2560). Version `0.1.1.0` (single source: `__version__` in `main.py`). No known blockers.
+- Complete and verified. `main.py --selftest` passes; reveal/retract/positioning verified on a dual-monitor setup (right monitor 2560×1080 at x=2560). Version `0.1.1.2` (single source: `__version__` in `main.py`). No known blockers.
 
 ## Decisions & Gotchas
 - **DPI:** Win32 coords are physical px. Panel width = `PANEL_WIDTH_LOGICAL * monitor_dpi`; DPI from `GetDeviceCaps(LOGPIXELSX)` via a `CreateDCW("DISPLAY", device)` DC — NOT `QScreen.name()`.
@@ -25,7 +25,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 - **Anti-scrollbar:** trigger = outermost 2 px of the right monitor, vertically limited to the middle 50% of height; suppressed while L/R mouse button held (`GetAsyncKeyState`).
 - **`.bat`/`.cmd` entries:** run as `cmd.exe`/child process, so they never match their own name. Launch-or-switch + active pill need a `title` (preferred — precise) or a `match` naming the real target process. Icon order: same-name `.ico` → `favicon.ico` → shell icon.
 - **Title matching:** `find_window_for_title`/`list_window_titles` compare `GetWindowTextW` case-insensitively. OmniHub (Tkinter `root.title("OmniHub")`) is the reference case: exe-match misses (its processes are cmd/python), title-match works.
-- **Runtime add/remove (v0.1.1.0):** panel menu → **Add app** (`QFileDialog` → append + `save_config`); per-icon right-click (`_AppButton.contextMenuEvent`) → **Remove from panel**. `save_config` writes only user-editable keys (name/exe/icon/title/match), best-effort (OSError swallowed). `_items` are `(row, pill, entry)` tuples. `win32.launch()` uses `os.startfile` for `.lnk` (CreateProcess can't follow shortcuts).
+- **Runtime editing (v0.1.1.0–0.1.1.2):** panel menu → **Add app** (`QFileDialog` → append + `save_config`); per-icon right-click (`_AppButton.contextMenuEvent`) → **Set Title** and **Remove from panel**. **Set Title** (fixed in v0.1.1.2) builds an explicit `QInputDialog` instance, raises it with `WindowStaysOnTopHint`, centers it on the dock's monitor, and freezes hover polling while open — so the topmost dock never covers/clips it and a retract can't hide the owned dialog. Echo-mode setter is `setTextEchoMode` (not `setEchoMode`). `save_config` writes only user-editable keys (name/exe/icon/title/match), best-effort (OSError swallowed). `_items` are `(row, pill, entry)` tuples. `win32.launch()` uses `os.startfile` for `.lnk` (CreateProcess can't follow shortcuts). Title can't be auto-detected reliably (apps set many window titles), so it's entered manually; **required for `.bat`/`.cmd` launchers** so click-again switches instead of relaunching.
 - **No DWM acrylic:** its square tinted rectangle shows through the rounded corner notches against light backgrounds. Only `DWMWA_USE_IMMERSIVE_DARK_MODE` remains. Left-only 12 px rounded corners via a custom-painted `_Panel` (QSS can't do per-corner radii).
 - **Qt.Tool** keeps the dock out of Alt+Tab and the taskbar; `WA_TranslucentBackground` + rounded custom-painted panel.
 - **Test gotcha:** hand-rolled minimal ICOs don't render in Qt (null pixmap) — write test icons with `QImage.save(path, "ICO")`.

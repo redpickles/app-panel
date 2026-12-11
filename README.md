@@ -10,7 +10,7 @@ The dock sticks to the **outer right edge of the rightmost monitor** and behaves
 - **Anti-scrollbar / anti-close-button protection** — the trigger zone covers only the middle 50% of the monitor's height, and the dock never triggers while a mouse button is held down (scrollbar drags, window-control clicks).
 - **Dynamic multi-monitor support** — monitor bounds are queried live via `EnumDisplayMonitors` / `GetMonitorInfoW`; nothing is hardcoded, and DPI scaling is handled.
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
-- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel) and **Close App Panel**; right-clicking an individual icon offers **Remove from panel**. Add/remove changes are written back to `config.json` immediately, no restart needed.
+- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel) and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the left side only** (the right edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
 
@@ -49,11 +49,11 @@ venv\Scripts\pythonw.exe main.py
 | `exe` | yes | Executable path or name. Absolute paths, bare names on `PATH` (e.g. `wt.exe`), and `%SystemRoot%\System32` names all work. |
 | `icon` | no | Path to a custom icon file. When omitted, the dock looks for an icon **next to `exe`**: first an `.ico` with the same base name (`app.bat` → `app.ico`), then a generic `favicon.ico` in the same folder; if neither exists, it falls back to the native Windows icon of the executable. |
 | `match` | no | Extra process names to consider when checking whether the app is already running. Use this for stub launchers (e.g. `calc.exe` actually starts `Calculator.exe`). |
-| `title` | no | Window title used for switch-to-running and the running indicator when process names can't identify the app. Matched case-insensitively against visible window titles. Ideal for `.bat` launchers whose real process (`cmd.exe`, `python.exe`) is shared with other programs. |
+| `title` | **required for `.bat`/`.cmd`** | Window title used for switch-to-running and the running indicator. Matched case-insensitively against visible window titles. **Required** for batch/script launchers — their real process is `cmd.exe`/`python.exe` (shared with other programs), so without a title, click-again relaunches instead of switching. Set it via the icon's right-click → **Set Title**, or edit `config.json`. Optional for plain `.exe` entries (process-name matching usually suffices). |
 
 ### Scripts / batch files (`.bat`, `.cmd`)
 
-Launching a `.bat`/`.cmd` works, and a same-name `.ico` (or `favicon.ico`) next to it is used as the icon. However, a batch file runs as **`cmd.exe`** and spawns its real child process, so the dock cannot identify "your script" by its `.bat` name. To make **click-again switch to the running instance instead of relaunching**, give the entry a `title` matching the app's window title — precise, and it avoids matching shared/generic process names:
+Launching a `.bat`/`.cmd` works, and a same-name `.ico` (or `favicon.ico`) next to it is used as the icon. However, a batch file runs as **`cmd.exe`** and spawns its real child process, so the dock cannot identify "your script" by its `.bat` name. **The `title` is required** for these entries: without it, click-again launches a new copy instead of switching to the running one. Set the app's window title (matched case-insensitively) in `config.json`, or from the dock via the icon's right-click → **Set Title**:
 
 ```json
 { "name": "My Tool", "exe": "C:\\Scripts\\mytool.bat", "title": "My Tool" }
@@ -77,7 +77,7 @@ Icons are rendered in the exact order listed. You can also add or remove entries
 - **Hidden state:** the window is fully hidden, so it never intercepts clicks meant for underlying scrollbars or window controls.
 - **Retraction:** once open, the dock stays while the cursor is within the dock bounds (+10 px); 250 ms after leaving, it slides out and hides.
 - **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change.
-- **Add / remove apps:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Remove from panel** deletes that entry. Both persist to `config.json` right away.
+- **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
 - **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
 
 ## Project layout
