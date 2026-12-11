@@ -10,7 +10,7 @@ The dock sticks to the **outer right edge of the rightmost monitor** and behaves
 - **Anti-scrollbar / anti-close-button protection** — the trigger zone covers only the middle 50% of the monitor's height, and the dock never triggers while a mouse button is held down (scrollbar drags, window-control clicks).
 - **Dynamic multi-monitor support** — monitor bounds are queried live via `EnumDisplayMonitors` / `GetMonitorInfoW`; nothing is hardcoded, and DPI scaling is handled.
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
-- **Right-click to exit** — right-clicking anywhere on the dock opens a small menu with **Close App Panel**, which quits the dock completely.
+- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel) and **Close App Panel**; right-clicking an individual icon offers **Remove from panel**. Add/remove changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the left side only** (the right edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
 
@@ -53,15 +53,21 @@ venv\Scripts\pythonw.exe main.py
 
 ### Scripts / batch files (`.bat`, `.cmd`)
 
-Launching a `.bat`/`.cmd` works, and a `favicon.ico` next to it is used as the icon. However, a batch file runs as **`cmd.exe`** (or whatever it spawns), so the dock cannot identify "your script" by its `.bat` name. To make **click-again switches to the running instance instead of relaunching**, add a `match` entry naming the real process the script ends up running:
+Launching a `.bat`/`.cmd` works, and a same-name `.ico` (or `favicon.ico`) next to it is used as the icon. However, a batch file runs as **`cmd.exe`** and spawns its real child process, so the dock cannot identify "your script" by its `.bat` name. To make **click-again switch to the running instance instead of relaunching**, give the entry a `title` matching the app's window title — precise, and it avoids matching shared/generic process names:
 
 ```json
-{ "name": "My Tool", "exe": "C:\\Scripts\\mytool.bat", "match": ["python.exe"] }
+{ "name": "My Tool", "exe": "C:\\Scripts\\mytool.bat", "title": "My Tool" }
+```
+
+A `match` entry naming the real target process also works, but be careful with generic names (`python.exe`, `cmd.exe`) that other programs use too:
+
+```json
+{ "name": "My Tool", "exe": "C:\\Scripts\\mytool.bat", "match": ["mytool.exe"] }
 ```
 
 Note: launching a `.bat` from the dock may open a console window, since the dock itself runs without one.
 
-Icons are rendered in the exact order listed. Adding or removing entries changes the dock immediately on next launch.
+Icons are rendered in the exact order listed. You can also add or remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); changes are saved to `config.json` immediately and take effect without a restart.
 
 ## Behavior details
 
@@ -71,7 +77,8 @@ Icons are rendered in the exact order listed. Adding or removing entries changes
 - **Hidden state:** the window is fully hidden, so it never intercepts clicks meant for underlying scrollbars or window controls.
 - **Retraction:** once open, the dock stays while the cursor is within the dock bounds (+10 px); 250 ms after leaving, it slides out and hides.
 - **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change.
-- **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while the menu is open, so the dock won't slide away underneath it.
+- **Add / remove apps:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Remove from panel** deletes that entry. Both persist to `config.json` right away.
+- **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
 
 ## Project layout
 

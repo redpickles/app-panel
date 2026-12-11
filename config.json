@@ -1,10 +1,39 @@
 {
   "programs": [
-    { "name": "OmniHub", "exe": "D:\\Han\\Apps\\Utils\\omnihub\\omnihub.bat", "title": "OmniHub" },
-    { "name": "File Explorer", "exe": "explorer.exe" },
-    { "name": "Notepad", "exe": "notepad.exe" },
-    { "name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"] },
-    { "name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"] },
-    { "name": "Paint", "exe": "mspaint.exe" }
+    {
+      "name": "OmniHub",
+      "exe": "D:\\Han\\Apps\\Utils\\omnihub\\omnihub.bat",
+      "title": "OmniHub"
+    },
+    {
+      "name": "File Explorer",
+      "exe": "explorer.exe"
+    },
+    {
+      "name": "Notepad",
+      "exe": "notepad.exe"
+    },
+    {
+      "name": "Calculator",
+      "exe": "calc.exe",
+      "match": [
+        "Calculator.exe"
+      ]
+    },
+    {
+      "name": "Windows Terminal",
+      "exe": "wt.exe",
+      "match": [
+        "WindowsTerminal.exe"
+      ]
+    },
+    {
+      "name": "Paint",
+      "exe": "mspaint.exe"
+    },
+    {
+      "name": "clipster",
+      "exe": "D:/Han/Apps/Office/clipster/clipster.bat"
+    }
   ]
 }

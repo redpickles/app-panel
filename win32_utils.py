@@ -335,7 +335,11 @@ def resolve_exe(name_or_path: str) -> str:
 def launch(exe_path: str) -> bool:
     """Start ``exe_path`` detached; returns False if it could not start."""
     try:
-        subprocess.Popen([exe_path], close_fds=True)
+        if exe_path.lower().endswith(".lnk"):
+            # CreateProcess can't follow shortcuts; ShellExecute can.
+            os.startfile(exe_path)
+        else:
+            subprocess.Popen([exe_path], close_fds=True)
         return True
     except OSError:
         return False

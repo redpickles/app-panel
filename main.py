@@ -27,6 +27,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QFileIconProvider,
     QHBoxLayout,
     QLabel,
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.0.7"
+__version__ = "0.1.1.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -108,6 +109,31 @@ def load_config(path: str = CONFIG_PATH) -> list[dict]:
     return entries or DEFAULT_ENTRIES
 
 
+def save_config(entries: list[dict], path: str = CONFIG_PATH) -> None:
+    """Persist the curated program list back to ``config.json``.
+
+    Only the user-editable keys are written (the derived ``resolved`` path is
+    dropped) so the file stays clean and re-loadable. Saving is best-effort:
+    a failure here never crashes the dock, it just isn't persisted.
+    """
+    programs = []
+    for e in entries:
+        item = {"name": e["name"], "exe": e["exe"]}
+        if e.get("icon"):
+            item["icon"] = e["icon"]
+        if e.get("title"):
+            item["title"] = e["title"]
+        if e.get("match"):
+            item["match"] = e["match"]
+        programs.append(item)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"programs": programs}, fh, indent=2)
+            fh.write("\n")
+    except OSError:
+        pass
+
+
 def _get_slide(self) -> float:
     return self._slide
 
@@ -147,6 +173,24 @@ class _Panel(QWidget):
         painter.drawPath(path)
 
 
+class _AppButton(QToolButton):
+    """Dock icon button. Right-click opens a per-app context menu."""
+
+    def __init__(self, entry: dict, parent=None):
+        super().__init__(parent)
+        self._entry = entry
+
+    def contextMenuEvent(self, event) -> None:
+        dock = self.window()
+        if not hasattr(dock, "_remove_entry"):
+            return
+        menu = QMenu(self)
+        menu.addAction("Remove from panel").triggered.connect(
+            lambda: dock._remove_entry(self._entry)
+        )
+        dock._exec_menu(menu, event.globalPos())
+
+
 class AppPanelDock(QWidget):
     """The auto-hiding dock window itself."""
 
@@ -168,7 +212,7 @@ class AppPanelDock(QWidget):
         self._phys_h = 0
         self._panel_left = self._panel_right = 0
         self._panel_top = self._panel_bottom = 0
-        self._items: list[tuple[QLabel, dict]] = []
+        self._items: list[tuple[QWidget, QLabel, dict]] = []
 
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -207,43 +251,53 @@ class AppPanelDock(QWidget):
         self._panel = _Panel(self)
         outer.addWidget(self._panel)
 
-        layout = QVBoxLayout(self._panel)
-        layout.setContentsMargins(8, 10, 8, 10)
-        layout.setSpacing(6)
-        layout.addStretch(1)
+        self._layout = QVBoxLayout(self._panel)
+        self._layout.setContentsMargins(8, 10, 8, 10)
+        self._layout.setSpacing(6)
+        self._layout.addStretch(1)
 
         for entry in self._entries:
-            row = QWidget()
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(4)
+            row, pill, _button = self._make_row(entry)
+            self._layout.addWidget(row)
+            self._items.append((row, pill, entry))
 
-            # Active-state pill. Fixed size keeps the icon position locked
-            # whether or not the app is currently running.
-            pill = QLabel(row)
-            pill.setFixedSize(3, 14)
-            pill.setStyleSheet(PILL_IDLE)
+        self._layout.addStretch(1)
 
-            button = QToolButton(row)
-            button.setIcon(self._icon_for(entry))
-            button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
-            button.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            button.setAutoRaise(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setToolTip(entry["name"])
-            button.clicked.connect(
-                lambda _checked=False, e=entry: self._launch_or_switch(e)
-            )
+    def _make_row(self, entry: dict) -> tuple[QWidget, QLabel, QToolButton]:
+        """Build one icon row (active-state pill + icon button) for ``entry``."""
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(4)
 
-            row_layout.addStretch(1)
-            row_layout.addWidget(pill)
-            row_layout.addWidget(button)
-            row_layout.addStretch(1)
+        # Active-state pill. Fixed size keeps the icon position locked
+        # whether or not the app is currently running.
+        pill = QLabel(row)
+        pill.setFixedSize(3, 14)
+        pill.setStyleSheet(PILL_IDLE)
 
-            layout.addWidget(row)
-            self._items.append((pill, entry))
+        button = _AppButton(entry, row)
+        button.setIcon(self._icon_for(entry))
+        button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        button.setAutoRaise(True)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(entry["name"])
+        button.clicked.connect(
+            lambda _checked=False, e=entry: self._launch_or_switch(e)
+        )
 
-        layout.addStretch(1)
+        row_layout.addStretch(1)
+        row_layout.addWidget(pill)
+        row_layout.addWidget(button)
+        row_layout.addStretch(1)
+        return row, pill, button
+
+    def _append_row(self, entry: dict) -> None:
+        """Add an icon row at the end of the list (above the trailing stretch)."""
+        row, pill, _button = self._make_row(entry)
+        self._layout.insertWidget(self._layout.count() - 1, row)
+        self._items.append((row, pill, entry))
 
     @staticmethod
     def _icon_for(entry: dict) -> QIcon:
@@ -382,10 +436,10 @@ class AppPanelDock(QWidget):
         running = win32.get_running_process_names()
         titles = (
             win32.list_window_titles()
-            if any(entry.get("title") for _pill, entry in self._items)
+            if any(entry.get("title") for _row, _pill, entry in self._items)
             else set()
         )
-        for pill, entry in self._items:
+        for _row, pill, entry in self._items:
             names = {
                 os.path.basename(entry["resolved"]).lower(),
                 os.path.basename(entry["exe"]).lower(),
@@ -397,19 +451,58 @@ class AppPanelDock(QWidget):
             pill.setStyleSheet(PILL_ACTIVE if active else PILL_IDLE)
 
     # -- context menu ---------------------------------------------------------
+    def _exec_menu(self, menu: QMenu, pos) -> None:
+        """Show ``menu`` at ``pos``, freezing hover-retract while it's open."""
+        self._poll_timer.stop()
+        menu.exec(pos)
+        self._poll_timer.start()
+
     def contextMenuEvent(self, event) -> None:
         """Right-click anywhere on the dock window opens the menu."""
-        menu = self._build_context_menu()
-        # Freeze the hover-retract logic so the dock doesn't slide away
-        # while the menu is open.
-        self._poll_timer.stop()
-        menu.exec(event.globalPos())
-        self._poll_timer.start()
+        self._exec_menu(self._build_context_menu(), event.globalPos())
 
     def _build_context_menu(self) -> QMenu:
         menu = QMenu(self._panel)
+        menu.addAction("Add app").triggered.connect(self._add_app)
+        menu.addSeparator()
         menu.addAction("Close App Panel").triggered.connect(self._quit)
         return menu
+
+    # -- add / remove apps ------------------------------------------------------
+    def _add_app(self) -> None:
+        """Open a file picker and add the chosen program to the panel."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Add app",
+            "",
+            "Programs (*.exe *.bat *.cmd *.lnk);;All files (*.*)",
+        )
+        if not path:
+            return
+        entry = {
+            "name": os.path.splitext(os.path.basename(path))[0],
+            "exe": path,
+            "resolved": win32.resolve_exe(path),
+            "icon": "",
+            "title": "",
+            "match": [],
+        }
+        self._entries.append(entry)
+        save_config(self._entries)
+        self._append_row(entry)
+        self._refresh_active_state()
+
+    def _remove_entry(self, entry: dict) -> None:
+        """Drop ``entry`` from the panel and persist the change."""
+        for i, (row, _pill, e) in enumerate(self._items):
+            if e is entry:
+                self._layout.removeWidget(row)
+                row.deleteLater()
+                self._items.pop(i)
+                break
+        self._entries = [e for e in self._entries if e is not entry]
+        save_config(self._entries)
+        self._refresh_active_state()
 
     def _quit(self) -> None:
         app = QApplication.instance()
