@@ -15,7 +15,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 - `requirements.txt`, `launch.bat`, `venv/`.
 
 ## Status & Constraints
-- Verified. `main.py --selftest` passes at `0.2.1.0` (`__version__` single source). Offscreen suites in `%TEMP%\opencode\`, all passing: `hotzone_test.py` (56 checks; recipe in `docs/docking.md`), `profiles_test.py` (50 checks: migration, save/load round-trip, switch/add/rename/duplicate/delete, right-click interception, General protections), `test_drag_reorder.py`, `test_tooltip.py`, `opacity_test.py`. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.1.1` (`__version__` single source). Offscreen suites in `%TEMP%\opencode\`, all passing: `hotzone_test.py` (56 checks; recipe in `docs/docking.md`), `profiles_test.py` (50 checks: migration, save/load round-trip, switch/add/rename/duplicate/delete, right-click interception, General protections), `test_drag_reorder.py`, `test_tooltip.py`, `opacity_test.py`. No known blockers.
 
 ## Decisions & Gotchas
 - **DPI:** Win32 coords are physical px. Panel width = `PANEL_WIDTH_LOGICAL * monitor_dpi`; DPI via `GetDeviceCaps(LOGPIXELSX)` through a `CreateDCW("DISPLAY", device)` DC — NOT `QScreen.name()`.

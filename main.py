@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.1.0"
+__version__ = "0.2.1.1"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -1431,6 +1431,9 @@ class AppPanelDock(QWidget):
         ``_ProfilesMenu`` and ``_manage_profile``).
         """
         menu = _ProfilesMenu(self, self._panel)
+        # Label shown by the parent menu item ("Profile >"): QMenu's title
+        # IS its menuAction() text, which is what the parent displays.
+        menu.setTitle("Profile")
         for profile in self._profiles:
             action = QAction(profile["name"], menu)
             action.setData(profile["name"])
