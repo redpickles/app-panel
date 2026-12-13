@@ -15,6 +15,7 @@ import ctypes
 import os
 import shutil
 import subprocess
+import winreg
 from ctypes import wintypes
 
 user32 = ctypes.windll.user32
@@ -469,3 +470,51 @@ def launch(exe_path: str) -> bool:
         return True
     except OSError:
         return False
+
+
+# --- Windows startup (autostart) ---------------------------------------------
+
+#: Per-user startup key (HKCU Run) — no admin rights required.
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+#: Value name under ``AUTOSTART_KEY`` for this app.
+AUTOSTART_VALUE = "App Panel"
+
+
+def set_start_with_windows(enabled: bool, target: str) -> bool:
+    """Add/remove the HKCU Run entry that launches ``target`` at sign-in.
+
+    ``target`` is the command line stored in the Run value (the caller quotes
+    paths). Returns True on success — including the already-in-the-desired-
+    state cases (disabling when no entry exists) — and False when the
+    registry write or removal failed, so callers never claim an entry that
+    isn't there.
+    """
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_ALL_ACCESS
+        )
+    except FileNotFoundError:
+        if not enabled:
+            return True  # nothing to remove
+        try:
+            key = winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_ALL_ACCESS
+            )
+        except OSError:
+            return False
+    except OSError:
+        return False
+    try:
+        if enabled:
+            winreg.SetValueEx(key, AUTOSTART_VALUE, 0, winreg.REG_SZ, target)
+        else:
+            try:
+                winreg.DeleteValue(key, AUTOSTART_VALUE)
+            except FileNotFoundError:
+                pass  # nothing to remove
+        return True
+    except OSError:
+        return False
+    finally:
+        key.Close()

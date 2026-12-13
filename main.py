@@ -35,6 +35,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -56,7 +57,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.2.0"
+__version__ = "0.2.3.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -257,7 +258,8 @@ def _settings_from_raw(config: dict) -> dict:
     """Normalize the ``settings`` mapping of a config dict to valid values.
 
     Unknown or malformed values fall back to the defaults; ``bar_height_pct``
-    and ``panel_opacity_pct`` are clamped to the sliders' allowed ranges.
+    and ``panel_opacity_pct`` are clamped to the sliders' allowed ranges;
+    ``start_with_windows`` is a boolean (autostart at Windows sign-in).
     The dock position is
     ``dock_side`` + ``dock_device`` (a monitor device name like
     ``\\\\.\\DISPLAY2``); the legacy ``dock_screen`` key ("primary"/"secondary")
@@ -295,11 +297,18 @@ def _settings_from_raw(config: dict) -> dict:
             monitor = win32.get_secondary_monitor() or win32.get_primary_monitor()
         device = monitor["device"] if monitor is not None else ""
 
+    raw_start = raw.get("start_with_windows", False)
+    if isinstance(raw_start, str):
+        start_with_windows = raw_start.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        start_with_windows = bool(raw_start)
+
     return {
         "bar_height_pct": pct,
         "panel_opacity_pct": opacity,
         "dock_side": side,
         "dock_device": device,
+        "start_with_windows": start_with_windows,
     }
 
 
@@ -583,6 +592,20 @@ def _parse_backup(raw: dict) -> tuple[list[dict], str, dict | None] | None:
     return profiles, active, settings
 
 
+def _autostart_command() -> str:
+    """Command line stored in the Windows startup (Run) entry.
+
+    Prefers the venv's ``pythonw.exe`` so sign-in launches are silent (no
+    console flash); falls back to ``launch.bat`` when the venv is missing,
+    which bootstraps it on first run.
+    """
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    pythonw = os.path.join(script_dir, "venv", "Scripts", "pythonw.exe")
+    if os.path.exists(pythonw):
+        return f'"{pythonw}" "{os.path.join(script_dir, "main.py")}"'
+    return f'"{os.path.join(script_dir, "launch.bat")}"'
+
+
 def _get_slide(self) -> float:
     return self._slide
 
@@ -819,7 +842,8 @@ class _ProfilesMenu(QMenu):
 
 
 class _SettingsDialog(QDialog):
-    """Settings modal: bar-height slider, panel-opacity slider, docking position, backup.
+    """Settings modal: bar-height slider, panel-opacity slider, docking
+    position, Start with Windows checkbox, backup.
 
     All controls apply live through the dock (``set_bar_height`` /
     ``set_panel_opacity`` / ``set_dock_position``): the dock recomputes
@@ -963,6 +987,16 @@ class _SettingsDialog(QDialog):
         for btn in self._dock_buttons.values():
             btn.toggled.connect(self._on_dock_choice)
 
+        # -- startup --------------------------------------------------------------
+        self._start_box = QCheckBox("Start with Windows")
+        self._start_box.setToolTip(
+            "Launch App Panel automatically when you sign in to Windows"
+        )
+        self._start_box.setChecked(settings["start_with_windows"])
+        layout.addWidget(self._start_box)
+        # Set the state before connecting, so building never fires a change.
+        self._start_box.toggled.connect(self._on_start_with_windows)
+
         # -- backup -------------------------------------------------------------
         backup_title = QLabel("Backup")
         backup_title.setStyleSheet("font-weight: bold;")
@@ -1010,6 +1044,20 @@ class _SettingsDialog(QDialog):
             if btn.isChecked():
                 self._dock.set_dock_position(side, device)
                 break
+
+    def _on_start_with_windows(self, checked: bool) -> None:
+        """Apply the autostart checkbox live; revert and warn on failure."""
+        if self._dock.set_start_with_windows(checked):
+            return
+        # The registry change failed: restore the previous state and explain.
+        self._start_box.blockSignals(True)
+        self._start_box.setChecked(not checked)
+        self._start_box.blockSignals(False)
+        self._dock._warn(
+            "Start with Windows",
+            "The Windows startup entry couldn't be changed — the registry "
+            "write failed.",
+        )
 
     def _update_label(self, value: int) -> None:
         self._value_label.setText(f"{value}%")
@@ -1430,6 +1478,21 @@ class AppPanelDock(QWidget):
         self._panel.side = side
         self._panel.update()
         self._apply_geometry()
+
+    def set_start_with_windows(self, enabled: bool) -> bool:
+        """Enable/disable autostart at Windows sign-in (settings checkbox).
+
+        Writes or removes the HKCU Run entry pointing at the launcher —
+        the venv's ``pythonw.exe`` when present (silent start), otherwise
+        ``launch.bat`` (bootstraps the venv). The saved preference is only
+        updated when the registry change succeeds, so the checkbox never
+        claims an entry that isn't there. Returns False on a registry
+        failure; the dialog reverts the checkbox and warns in that case.
+        """
+        if not win32.set_start_with_windows(enabled, _autostart_command()):
+            return False
+        self._settings["start_with_windows"] = bool(enabled)
+        return True
 
     # -- polling state machine ----------------------------------------------
     def _poll(self) -> None:
@@ -1953,6 +2016,16 @@ class AppPanelDock(QWidget):
         self.set_bar_height(settings["bar_height_pct"])
         self.set_panel_opacity(settings["panel_opacity_pct"])
         self.set_dock_position(settings["dock_side"], settings["dock_device"])
+        # Restore the autostart preference too. If the registry write fails,
+        # the imported flag is dropped (the old one is kept) and the user is
+        # told — the setting must never claim an entry that isn't there.
+        if not self.set_start_with_windows(settings["start_with_windows"]):
+            settings["start_with_windows"] = self._settings["start_with_windows"]
+            self._warn(
+                "Import",
+                "The Windows startup entry couldn't be updated, so the "
+                "imported 'Start with Windows' preference was not applied.",
+            )
         self._settings.clear()
         self._settings.update(settings)
         self._persist()

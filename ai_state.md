@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** (any connected screen; default: right edge of the rightmost screen) and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); full multi-screen support in v0.2.0.0; **profiles** (switchable independent app lists) in v0.2.1.0; **JSON backup** (Settings → Export/Import json) in v0.2.2.0.
+App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** (any connected screen; default: right edge of the rightmost screen) and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); full multi-screen support in v0.2.0.0; **profiles** (switchable independent app lists) in v0.2.1.0; **JSON backup** (Settings → Export/Import json) in v0.2.2.0; **Start with Windows** (HKCU Run autostart) in v0.2.3.0.
 
 ## Stack & Architecture
 
@@ -13,14 +13,14 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 ### Files
 
 - `main.py` — dock window, polling state machine, animation, launch/switch, active-pill, runtime add/remove, profiles submenu (`_ProfilesMenu`), Settings modal, backup export/import (`_build_backup`/`_parse_backup`), `--selftest`.
-- `win32_utils.py` — ctypes helpers: monitor enumeration, virtual-screen metrics, cursor/mouse state, window/process/title enumeration, DWM dark mode, icons, launch.
+- `win32_utils.py` — ctypes helpers: monitor enumeration, virtual-screen metrics, cursor/mouse state, window/process/title enumeration, DWM dark mode, icons, launch, autostart registry (`set_start_with_windows`).
 - `config.json` — user's live program list (tracked in git; preserve it — never rewrite it manually). `config.json.example` — shipped template.
 - `requirements.txt`, `launch.bat`, `venv/`.
 - Docs: `docs/docking.md` (docking positions), `docs/gotchas.md` (detailed implementation gotchas + test recipes).
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.2.0` (`__version__` single source). Offscreen suites in `%TEMP%\opencode\`, all passing: `hotzone_test.py` (56 checks), `profiles_test.py` (50), `backup_test.py` (34), `config_safety_test.py` (33), `test_drag_reorder.py`, `test_tooltip.py`, `opacity_test.py`. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.3.0` (`__version__` single source). Offscreen suites in `%TEMP%\opencode\`, all passing: `hotzone_test.py` (56 checks), `profiles_test.py` (50), `backup_test.py` (35), `autostart_test.py` (30), `config_safety_test.py` (33), `test_drag_reorder.py`, `test_tooltip.py`, `opacity_test.py`. No known blockers.
 
 ## Decisions & Gotchas
 
@@ -35,12 +35,13 @@ One-line summaries — full detail in `docs/gotchas.md` (and `docs/docking.md` f
 - **Drag reorder (v0.1.1.3):** hand-rolled on `_AppButton` (not QDrag); ≥6 px starts a drag; drag-end click swallowed; retract frozen mid-drag.
 - **Settings modal:** sliders/radios apply live via dock setters; persists on close only if changed; `load_settings` clamps/normalizes via `_settings_from_raw`. Icon tooltips are a custom `_HoverTip` — never `setToolTip` (rendered behind the topmost dock).
 - **Backup (v0.2.2.0):** Export writes `_build_backup` (metadata + profiles/active/settings; `resolved` dropped). Import validates via `_parse_backup` (rejects anything without a named `profiles` list — never falls back to defaults), confirms, replaces `_profiles[:]` in place, REBINDS `_entries`, applies imported settings live BEFORE adopting them, normalizes disallowed dock positions, then persists. File pickers run after the settings dialog closes (`_export_requested`/`_import_requested` flags) — no nested modal loops.
+- **Autostart (v0.2.3.0):** Settings checkbox → `win32.set_start_with_windows` (HKCU Run value `App Panel`; `_autostart_command()` prefers venv `pythonw.exe`, else `launch.bat`). Registry touched only on toggle/import, never at startup; the saved flag updates ONLY on success (failure reverts the checkbox + warns). Import restores the flag too. `_settings_from_raw` takes the WHOLE config dict — tests must wrap the flag in `{"settings": …}`.
 - **`.bat`/`.cmd` entries:** run as `cmd.exe` → `title` required for switch/active-pill; icon order same-name `.ico` → `favicon.ico` → shell icon.
 - **Qt.Tool / painting:** dock stays out of Alt+Tab/taskbar; translucent background + per-side 12 px rounded corners via custom-painted `_Panel` (paint must reach the EXCLUSIVE edges); no DWM acrylic.
 - **Test gotcha:** hand-rolled minimal ICOs don't render in Qt — use `QImage.save(path, "ICO")`; live-edge probes must re-pin the cursor each tick.
 
 ## Immediate Next Actions
 
-1. Restart the dock (running instance is stale, pre-0.2.1.0) via right-click → Close App Panel → `launch.bat`; verify live: the **Profiles** submenu (switch/rename/duplicate/delete, General protections, centered add-profile dialog) and the new **Settings → Backup** section (Export json writes the picked file; Import json → confirmation → profiles/settings replaced live and persisted; non-backup JSON → "Import failed" warning). Never rewrite the live `config.json` manually.
+1. Restart the dock (running instance is stale, pre-0.2.1.0) via right-click → Close App Panel → `launch.bat`; verify live: the **Profiles** submenu (switch/rename/duplicate/delete, General protections, centered add-profile dialog), the **Settings → Backup** section (Export/Import json) and the new **Settings → Start with Windows** checkbox (check → `HKCU\…\Run` gains an `App Panel` value pointing at `pythonw.exe main.py`; uncheck removes it; `config.json` gains `settings.start_with_windows`). Never rewrite the live `config.json` manually.
 2. Optional: wider inner-edge strip; single-instance guard; tray/exit control; per-monitor DPI re-check on display changes.
 3. Known limitation: `get_monitors()` cache stale after a same-bbox rearrangement until restart (details in `docs/docking.md`).
