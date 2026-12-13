@@ -5,7 +5,9 @@ monitor (primary or secondary, left or right — see ``config.json`` settings;
 default: the right edge of the secondary monitor). It never populates with
 arbitrary running windows: only the programs listed in ``config.json`` are
 shown, and their order can be rearranged by dragging icons up or down
-(persisted to ``config.json``).
+(persisted to ``config.json``). Programs are grouped into **profiles** —
+independent app lists (the default ``General`` plus user-defined ones) that
+can be switched between from the dock's right-click menu.
 
 Run with ``launch.bat`` (or ``venv\\Scripts\\pythonw.exe main.py``).
 """
@@ -16,6 +18,7 @@ import json
 import os
 import sys
 import time
+from contextlib import contextmanager
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -28,7 +31,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     Qt,
 )
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -41,6 +44,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QRadioButton,
     QSlider,
     QStyle,
@@ -51,7 +55,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.0.1"
+__version__ = "0.2.1.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -96,6 +100,9 @@ QToolButton:pressed {
 }
 """
 
+#: The default profile's name. It always exists and can't be renamed or deleted.
+DEFAULT_PROFILE_NAME = "General"
+
 #: Fallback list used when config.json is missing or unreadable.
 DEFAULT_ENTRIES = [
     {"name": "File Explorer", "exe": "explorer.exe"},
@@ -116,28 +123,83 @@ def _read_config_data(path: str = CONFIG_PATH) -> dict:
         return {}
 
 
-def load_config(path: str = CONFIG_PATH) -> list[dict]:
-    """Load and normalize the curated program list from ``config.json``."""
-    raw = _read_config_data(path).get("programs", [])
-    if not isinstance(raw, list):
-        raw = []
+def _normalize_entry(item) -> dict | None:
+    """One config program item as a dock entry; None when it has no exe."""
+    if not isinstance(item, dict):
+        return None
+    exe = str(item.get("exe", "")).strip()
+    if not exe:
+        return None
+    return {
+        "name": str(item.get("name") or os.path.basename(exe)),
+        "exe": exe,
+        "resolved": win32.resolve_exe(exe),
+        "icon": str(item.get("icon", "")).strip(),
+        "title": str(item.get("title", "")).strip(),
+        "match": [str(m) for m in item.get("match", []) if m],
+    }
 
-    entries = []
-    for item in raw:
-        exe = str(item.get("exe", "")).strip()
-        if not exe:
-            continue
-        entries.append(
-            {
-                "name": str(item.get("name") or os.path.basename(exe)),
-                "exe": exe,
-                "resolved": win32.resolve_exe(exe),
-                "icon": str(item.get("icon", "")).strip(),
-                "title": str(item.get("title", "")).strip(),
-                "match": [str(m) for m in item.get("match", []) if m],
-            }
-        )
-    return entries or DEFAULT_ENTRIES
+
+def load_profiles(path: str = CONFIG_PATH) -> tuple[list[dict], str]:
+    """Load the profiles from ``config.json`` as ``(profiles, active_name)``.
+
+    Each profile is ``{"name": str, "entries": [dock entry, ...]}`` — its
+    own independent app list. The default ``General`` profile always exists
+    (it can't be renamed or deleted). Legacy configs without a ``profiles``
+    key are migrated on load: the old flat ``programs`` list becomes the
+    General profile (or the built-in default list when nothing is
+    configured). The active profile is ``active_profile`` when it exists,
+    otherwise General.
+    """
+    raw = _read_config_data(path)
+
+    profiles: list[dict] = []
+    data = raw.get("profiles")
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name", "")).strip()
+            if not name:
+                continue
+            entries: list[dict] = []
+            programs = item.get("programs")
+            if isinstance(programs, list):
+                for prog in programs:
+                    entry = _normalize_entry(prog)
+                    if entry is not None:
+                        entries.append(entry)
+            profiles.append({"name": name, "entries": entries})
+
+    if not profiles:
+        # Legacy config: migrate the flat programs list into General.
+        entries: list[dict] = []
+        legacy = raw.get("programs")
+        if isinstance(legacy, list):
+            for prog in legacy:
+                entry = _normalize_entry(prog)
+                if entry is not None:
+                    entries.append(entry)
+        if not entries:
+            entries = [
+                e for e in (_normalize_entry(p) for p in DEFAULT_ENTRIES) if e
+            ]
+        profiles = [{"name": DEFAULT_PROFILE_NAME, "entries": entries}]
+
+    if not any(p["name"] == DEFAULT_PROFILE_NAME for p in profiles):
+        profiles.insert(0, {"name": DEFAULT_PROFILE_NAME, "entries": []})
+
+    active = str(raw.get("active_profile", "")).strip()
+    if not any(p["name"] == active for p in profiles):
+        active = DEFAULT_PROFILE_NAME
+    return profiles, active
+
+
+def load_config(path: str = CONFIG_PATH) -> list[dict]:
+    """The active profile's normalized entries (compatibility helper)."""
+    profiles, active = load_profiles(path)
+    profile = next((p for p in profiles if p["name"] == active), profiles[0])
+    return profile["entries"]
 
 
 def load_settings(path: str = CONFIG_PATH) -> dict:
@@ -332,30 +394,42 @@ def dock_options() -> list[tuple[str, str, str, bool]]:
 
 
 def save_config(
-    entries: list[dict],
+    profiles: list[dict],
+    active_profile: str = DEFAULT_PROFILE_NAME,
     settings: dict | None = None,
     path: str = CONFIG_PATH,
 ) -> None:
-    """Persist the curated program list (and optionally settings) to ``config.json``.
+    """Persist the profiles and (optionally) settings to ``config.json``.
 
-    Only the user-editable program keys are written (the derived ``resolved`` path
-    is dropped) so the file stays clean and re-loadable. Keys not managed here
-    (including ``settings`` when not passed) are preserved from the existing file.
-    Saving is best-effort: a failure here never crashes the dock, it just isn't
-    persisted.
+    Writes ``profiles`` (each with its own program list), ``active_profile``,
+    and — for compatibility with older versions — ``programs`` mirroring the
+    active profile. Only the user-editable program keys are written (the
+    derived ``resolved`` path is dropped) so the file stays clean and
+    re-loadable. Keys not managed here (including ``settings`` when not
+    passed) are preserved from the existing file. Saving is best-effort: a
+    failure here never crashes the dock, it just isn't persisted.
     """
     data = _read_config_data(path)
-    programs = []
-    for e in entries:
-        item = {"name": e["name"], "exe": e["exe"]}
-        if e.get("icon"):
-            item["icon"] = e["icon"]
-        if e.get("title"):
-            item["title"] = e["title"]
-        if e.get("match"):
-            item["match"] = e["match"]
-        programs.append(item)
-    data["programs"] = programs
+
+    def _clean(entries: list[dict]) -> list[dict]:
+        out = []
+        for e in entries:
+            item = {"name": e["name"], "exe": e["exe"]}
+            if e.get("icon"):
+                item["icon"] = e["icon"]
+            if e.get("title"):
+                item["title"] = e["title"]
+            if e.get("match"):
+                item["match"] = e["match"]
+            out.append(item)
+        return out
+
+    data["profiles"] = [
+        {"name": p["name"], "programs": _clean(p["entries"])} for p in profiles
+    ]
+    data["active_profile"] = active_profile
+    active = next((p for p in profiles if p["name"] == active_profile), None)
+    data["programs"] = _clean(active["entries"]) if active else []
     if settings is not None:
         data["settings"] = settings
     try:
@@ -560,6 +634,47 @@ class _AppButton(QToolButton):
         dock._exec_menu(menu, event.globalPos())
 
 
+class _ProfilesMenu(QMenu):
+    """Profiles submenu: left-click switches profile, right-click manages.
+
+    On Windows, context-menu items activate with *any* mouse button, so a
+    plain right-click on a profile would trigger its action (switch to it)
+    instead of opening the management menu. Right-button presses and
+    releases over profile items are therefore intercepted here and
+    forwarded to the dock, which shows Rename / Duplicate / Delete. The
+    management menu is opened from the event loop (``QTimer.singleShot``),
+    not from inside the menu's own event handler — dismissing the context
+    chain and popping a new menu there would be re-entrant.
+    """
+
+    def __init__(self, dock: "AppPanelDock", parent=None):
+        super().__init__(parent)
+        self._dock = dock
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.RightButton:
+            action = self.actionAt(event.pos())
+            name = action.data() if action is not None else None
+            if isinstance(name, str):
+                event.accept()  # keep the menu from handling the right press
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.RightButton:
+            action = self.actionAt(event.pos())
+            name = action.data() if action is not None else None
+            if isinstance(name, str):
+                event.accept()
+                pos = event.globalPos()  # events are recycled: capture eagerly
+                QTimer.singleShot(
+                    0,
+                    lambda: self._dock._manage_profile(name, pos),
+                )
+                return
+        super().mouseReleaseEvent(event)
+
+
 class _SettingsDialog(QDialog):
     """Settings modal: bar-height slider, panel-opacity slider, docking position.
 
@@ -730,9 +845,16 @@ class AppPanelDock(QWidget):
     # 1.0 = fully open (flush against the monitor edge).
     slide = Property(float, _get_slide, _set_slide)
 
-    def __init__(self, entries: list[dict]):
+    def __init__(self, profiles: list[dict], active_name: str = DEFAULT_PROFILE_NAME):
         super().__init__()
-        self._entries = entries
+        # Profiles: each is {"name": str, "entries": [dock entry, ...]} — an
+        # independent app list. ``_entries`` always *is* the active profile's
+        # entry list (not a copy), so add/remove/reorder mutate it in place
+        # and the change belongs to that profile.
+        self._profiles = profiles or [{"name": DEFAULT_PROFILE_NAME, "entries": []}]
+        active = self._profile_by_name(active_name) or self._profiles[0]
+        self._active_name = active["name"]
+        self._entries = active["entries"]
         self._settings = load_settings()
         # Restrict to an allowed outer-edge dock position: a saved seam
         # position or a screen that is no longer connected is normalized,
@@ -748,6 +870,8 @@ class AppPanelDock(QWidget):
         self._state = "hidden"  # hidden | opening | visible | closing
         self._dwell_start: float | None = None
         self._retract_at: float | None = None
+        self._open_menu: QMenu | None = None  # root context menu, while open
+        self._menu_depth = 0  # nested menus/dialogs keep polling frozen
         self._dpr = 1.0
         self._device: str | None = None
         self._hwnd: int | None = None
@@ -808,14 +932,28 @@ class AppPanelDock(QWidget):
         self._layout = QVBoxLayout(self._panel)
         self._layout.setContentsMargins(8, 10, 8, 10)
         self._layout.setSpacing(6)
+        # Leading + trailing stretch; rows are inserted between them
+        # (``_rebuild_rows`` inserts above the last stretch, so the
+        # trailing one must exist before the first rebuild).
         self._layout.addStretch(1)
+        self._layout.addStretch(1)
+        self._rebuild_rows()
 
+    def _rebuild_rows(self) -> None:
+        """Recreate the icon rows for the active profile's entries.
+
+        Used at startup and whenever the profile is switched or deleted:
+        every row widget is dropped and rebuilt from ``self._entries``.
+        """
+        for row, _pill, _entry in self._items:
+            self._layout.removeWidget(row)
+            row.deleteLater()
+        self._items = []
         for entry in self._entries:
             row, pill, _button = self._make_row(entry)
-            self._layout.addWidget(row)
+            self._layout.insertWidget(self._layout.count() - 1, row)
             self._items.append((row, pill, entry))
-
-        self._layout.addStretch(1)
+        self._refresh_active_state()
 
     def _make_row(self, entry: dict) -> tuple[QWidget, QLabel, QToolButton]:
         """Build one icon row (active-state pill + icon button) for ``entry``."""
@@ -1243,11 +1381,30 @@ class AppPanelDock(QWidget):
             pill.setStyleSheet(PILL_ACTIVE if active else PILL_IDLE)
 
     # -- context menu ---------------------------------------------------------
+    @contextmanager
+    def _poll_frozen(self):
+        """Freeze hover-retract polling for menus/dialogs opened from the dock.
+
+        Nested scopes (a dialog from a menu, a menu from a menu) keep
+        polling frozen until the outermost scope exits, so the dock never
+        retracts — and hides its owned dialogs — underneath them.
+        """
+        self._menu_depth += 1
+        self._poll_timer.stop()
+        try:
+            yield
+        finally:
+            self._menu_depth -= 1
+            if self._menu_depth <= 0:
+                self._menu_depth = 0
+                self._poll_timer.start()
+
     def _exec_menu(self, menu: QMenu, pos) -> None:
         """Show ``menu`` at ``pos``, freezing hover-retract while it's open."""
-        self._poll_timer.stop()
-        menu.exec(pos)
-        self._poll_timer.start()
+        with self._poll_frozen():
+            self._open_menu = menu
+            menu.exec(pos)
+            self._open_menu = None
 
     def contextMenuEvent(self, event) -> None:
         """Right-click anywhere on the dock window opens the menu."""
@@ -1256,14 +1413,214 @@ class AppPanelDock(QWidget):
     def _build_context_menu(self) -> QMenu:
         menu = QMenu(self._panel)
         menu.addAction("Add app").triggered.connect(self._add_app)
+        menu.addMenu(self._build_profiles_menu())
         menu.addAction("Settings").triggered.connect(self._open_settings)
         menu.addSeparator()
         menu.addAction("Close App Panel").triggered.connect(self._quit)
         return menu
 
+    # -- profiles -------------------------------------------------------------
+    def _profile_by_name(self, name: str) -> dict | None:
+        return next((p for p in self._profiles if p["name"] == name), None)
+
+    def _build_profiles_menu(self) -> _ProfilesMenu:
+        """The Profiles submenu: one switchable item per profile, plus add.
+
+        The active profile is check-marked. Left-clicking an item switches
+        to it; right-clicking one opens Rename / Duplicate / Delete (see
+        ``_ProfilesMenu`` and ``_manage_profile``).
+        """
+        menu = _ProfilesMenu(self, self._panel)
+        for profile in self._profiles:
+            action = QAction(profile["name"], menu)
+            action.setData(profile["name"])
+            action.setCheckable(True)
+            action.setChecked(profile["name"] == self._active_name)
+            action.triggered.connect(
+                lambda _checked=False, n=profile["name"]: self._switch_profile(n)
+            )
+            menu.addAction(action)
+        menu.addSeparator()
+        add_action = QAction("+ Add profile", menu)
+        add_action.triggered.connect(self._add_profile)
+        menu.addAction(add_action)
+        return menu
+
+    def _switch_profile(self, name: str) -> None:
+        """Switch the dock's app list to ``name``'s profile."""
+        profile = self._profile_by_name(name)
+        if profile is None or name == self._active_name:
+            return
+        self._active_name = name
+        self._entries = profile["entries"]
+        self._rebuild_rows()
+        self._persist()
+
+    def _unique_profile_name(self, base: str) -> str:
+        """``base`` or, if that name is taken, ``base (2)``, ``base (3)``, …"""
+        base = base.strip() or "Profile"
+        if self._profile_by_name(base) is None:
+            return base
+        i = 2
+        while self._profile_by_name(f"{base} ({i})") is not None:
+            i += 1
+        return f"{base} ({i})"
+
+    def _manage_profile(self, name: str, pos) -> None:
+        """Per-profile actions: Rename / Duplicate / Delete.
+
+        The open context-menu chain is dismissed first, so only this menu
+        remains. Runs from the event loop (see ``_ProfilesMenu``).
+        """
+        menu = self._build_profile_menu(name)
+        if self._open_menu is not None:
+            self._open_menu.close()
+        menu.exec(pos)
+
+    def _build_profile_menu(self, name: str) -> QMenu:
+        """Rename / Duplicate / Delete actions for the ``name`` profile.
+
+        The default General profile can't be renamed or deleted, so those
+        items are disabled with an explanation.
+        """
+        is_default = name == DEFAULT_PROFILE_NAME
+        menu = QMenu(self._panel)
+        rename = menu.addAction("Rename")
+        rename.setEnabled(not is_default)
+        if is_default:
+            rename.setToolTip("The default profile can't be renamed.")
+        rename.triggered.connect(
+            lambda _checked=False, n=name: self._rename_profile(n)
+        )
+        duplicate = menu.addAction("Duplicate")
+        duplicate.triggered.connect(
+            lambda _checked=False, n=name: self._duplicate_profile(n)
+        )
+        menu.addSeparator()
+        delete = menu.addAction("Delete")
+        delete.setEnabled(not is_default)
+        if is_default:
+            delete.setToolTip("The default profile can't be deleted.")
+        delete.triggered.connect(
+            lambda _checked=False, n=name: self._delete_profile(n)
+        )
+        return menu
+
+    def _add_profile(self) -> None:
+        """Create an empty profile and switch to it right away."""
+        raw = self._prompt_profile_name("Add Profile", "Profile name:")
+        if not raw:
+            return
+        name = self._unique_profile_name(raw)
+        self._profiles.append({"name": name, "entries": []})
+        self._persist()
+        self._switch_profile(name)
+
+    def _rename_profile(self, name: str) -> None:
+        """Rename a profile; the default General profile can't be renamed."""
+        profile = self._profile_by_name(name)
+        if profile is None or name == DEFAULT_PROFILE_NAME:
+            return
+        raw = self._prompt_profile_name("Rename Profile", "Profile name:", name)
+        if not raw or raw == name:
+            return
+        if self._profile_by_name(raw) is not None:
+            self._warn(
+                "Rename Profile", f"A profile named '{raw}' already exists."
+            )
+            return
+        profile["name"] = raw
+        if self._active_name == name:
+            self._active_name = raw
+        self._persist()
+
+    def _duplicate_profile(self, name: str) -> None:
+        """Copy a profile (with its app list) to a new one, placed right after it."""
+        profile = self._profile_by_name(name)
+        if profile is None:
+            return
+        new_name = self._unique_profile_name(f"{name} (copy)")
+        clone = {"name": new_name, "entries": [dict(e) for e in profile["entries"]]}
+        index = next(i for i, p in enumerate(self._profiles) if p is profile)
+        self._profiles.insert(index + 1, clone)
+        self._persist()
+
+    def _delete_profile(self, name: str) -> None:
+        """Delete a profile after confirmation; the default General profile is safe."""
+        profile = self._profile_by_name(name)
+        if profile is None or name == DEFAULT_PROFILE_NAME:
+            return
+        if not self._confirm(
+            "Delete Profile",
+            f"Delete profile '{name}' and its app list? This can't be undone.",
+        ):
+            return
+        self._profiles.remove(profile)
+        if self._active_name == name:
+            # Fall back to the default profile so the dock is never empty.
+            self._active_name = DEFAULT_PROFILE_NAME
+            self._entries = self._profile_by_name(DEFAULT_PROFILE_NAME)["entries"]
+            self._rebuild_rows()
+        self._persist()
+
+    # -- dialogs --------------------------------------------------------------
+    def _exec_centered_dialog(self, dialog: QDialog) -> bool:
+        """Run ``dialog`` above the dock, centered on its monitor, polling frozen.
+
+        Same placement rules as the Settings dialog / Set Title prompt: the
+        dock is always-on-top, so the dialog must be raised above it, and
+        hover-retract stays frozen so the dock doesn't slide away (and hide
+        its owned dialog) underneath it. Returns whether it was accepted.
+        """
+        anchor = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        dialog.adjustSize()
+        hint = dialog.sizeHint()
+        dialog.move(
+            avail.center().x() - hint.width() // 2,
+            avail.center().y() - hint.height() // 2,
+        )
+        with self._poll_frozen():
+            return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def _prompt_profile_name(self, title: str, label: str, value: str = "") -> str | None:
+        """Ask for a profile name; returns the trimmed text, or None if cancelled/empty."""
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setLabelText(label)
+        dialog.setTextValue(value)
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        if not self._exec_centered_dialog(dialog):
+            return None
+        return dialog.textValue().strip() or None
+
+    def _confirm(self, title: str, text: str) -> bool:
+        """Yes/No confirmation dialog, centered on the dock's monitor."""
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        return self._exec_centered_dialog(box)
+
+    def _warn(self, title: str, text: str) -> None:
+        """Informational warning dialog, centered on the dock's monitor."""
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self._exec_centered_dialog(box)
+
     def _persist(self) -> None:
-        """Save the current entries and settings to ``config.json``."""
-        save_config(self._entries, settings=self._settings)
+        """Save the profiles, the active profile and settings to ``config.json``."""
+        save_config(self._profiles, self._active_name, settings=self._settings)
 
     def _open_settings(self) -> None:
         """Open the settings modal, centered on the dock's monitor.
@@ -1381,7 +1738,8 @@ class AppPanelDock(QWidget):
                 row.deleteLater()
                 self._items.pop(i)
                 break
-        self._entries = [e for e in self._entries if e is not entry]
+        # In-place: ``_entries`` is the active profile's own list.
+        self._entries[:] = [e for e in self._entries if e is not entry]
         self._persist()
         self._refresh_active_state()
 
@@ -1396,11 +1754,20 @@ def _selftest() -> int:
     print(f"App Panel {__version__} self-test")
     ok = True
 
-    entries = load_config()
-    print(f"[{'PASS' if entries else 'FAIL'}] config: {len(entries)} programs")
+    profiles, active = load_profiles()
+    print(f"[{'PASS' if profiles else 'FAIL'}] profiles: {len(profiles)}")
+    for profile in profiles:
+        marker = "*" if profile["name"] == active else " "
+        print(f"    [{marker}] {profile['name']}: {len(profile['entries'])} apps")
+    ok = ok and bool(profiles)
+
+    entries = next(p["entries"] for p in profiles if p["name"] == active)
+    print(
+        f"[{'PASS' if entries else 'WARN'}] active profile '{active}': "
+        f"{len(entries)} programs"
+    )
     for entry in entries:
         print(f"    - {entry['name']} -> {entry['resolved']}")
-    ok = ok and bool(entries)
 
     settings = load_settings()
     print(
@@ -1467,7 +1834,8 @@ def main() -> int:
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
 
-    dock = AppPanelDock(load_config())
+    profiles, active = load_profiles()
+    dock = AppPanelDock(profiles, active)
     # The dock starts hidden; the poll timer reveals it on hover.
     return app.exec()
 

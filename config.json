@@ -1,33 +1,44 @@
 {
-  "programs": [
-    {
-      "name": "OmniHub",
-      "exe": "D:\\Han\\Apps\\Utils\\omnihub\\omnihub.bat",
-      "title": "OmniHub"
-    },
-    {
-      "name": "clipster",
-      "exe": "D:/Han/Apps/Office/clipster/clipster.bat",
-      "title": "Advanced Clipboard Manager"
-    },
-    {
-      "name": "launch-picker",
-      "exe": "D:/Han/Apps/Design/color-picker/launch-picker.bat",
-      "title": "Color Picker"
-    },
-    {
-      "name": "IrfanViewPortable",
-      "exe": "C:/Portable Apps/IrfanViewPortable/IrfanViewPortable.exe"
-    },
-    {
-      "name": "File Explorer",
-      "exe": "explorer.exe"
-    }
-  ],
+  "programs": [],
   "settings": {
     "bar_height_pct": 50,
     "panel_opacity_pct": 90,
     "dock_side": "right",
     "dock_device": "\\\\.\\DISPLAY2"
-  }
+  },
+  "profiles": [
+    {
+      "name": "General",
+      "programs": [
+        {
+          "name": "OmniHub",
+          "exe": "D:\\Han\\Apps\\Utils\\omnihub\\omnihub.bat",
+          "title": "OmniHub"
+        },
+        {
+          "name": "clipster",
+          "exe": "D:/Han/Apps/Office/clipster/clipster.bat",
+          "title": "Advanced Clipboard Manager"
+        },
+        {
+          "name": "launch-picker",
+          "exe": "D:/Han/Apps/Design/color-picker/launch-picker.bat",
+          "title": "Color Picker"
+        },
+        {
+          "name": "IrfanViewPortable",
+          "exe": "C:/Portable Apps/IrfanViewPortable/IrfanViewPortable.exe"
+        },
+        {
+          "name": "File Explorer",
+          "exe": "explorer.exe"
+        }
+      ]
+    },
+    {
+      "name": "AI",
+      "programs": []
+    }
+  ],
+  "active_profile": "AI"
 }

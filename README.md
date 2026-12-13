@@ -2,7 +2,7 @@
 
 A lightweight, ultra-fast, auto-hiding secondary dock/launchbar for Windows 11, built with **Python + PySide6** and the built-in `ctypes` Win32 API. No Rust, no C++ compiler, no Visual Studio Build Tools — everything installs from standard pre-compiled wheels.
 
-The dock hugs **the outer edge of a chosen monitor** (default: the right edge of the rightmost screen) and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`. It never populates with arbitrary open windows. It works with **any number of monitors and any arrangement**; positions whose flush edge faces another screen (inner seams) are not selectable — see **Docking position** below.
+The dock hugs **the outer edge of a chosen monitor** (default: the right edge of the rightmost screen) and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`, grouped into switchable **profiles**. It never populates with arbitrary open windows. It works with **any number of monitors and any arrangement**; positions whose flush edge faces another screen (inner seams) are not selectable — see **Docking position** below.
 
 ## Features
 
@@ -11,10 +11,11 @@ The dock hugs **the outer edge of a chosen monitor** (default: the right edge of
 - **Dynamic multi-monitor support** — monitor bounds are queried live via `MonitorFromPoint` / `GetMonitorInfoW`; nothing is hardcoded, and DPI scaling is handled. Any number of screens works: **Settings** offers a left/right-edge option for **every connected monitor**, and the dock re-anchors itself automatically if a screen is unplugged or the display arrangement changes.
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
 - **Drag to reorder** — press an icon and drag it up or down to rearrange the dock; the icon moves live under the cursor and the new order is written back to `config.json` immediately. A plain click (movement under 6 px) still launch-or-switches, and the dock never retracts mid-drag.
+- **Profiles** — programs are grouped into independent app lists called **profiles**: the default **General** (which can't be renamed or deleted) plus any number you add. The right-click menu's **Profiles** submenu lists them with a check mark on the active one — **left-click** switches the dock to that profile's apps, **right-click** a profile for **Rename / Duplicate / Delete** (deletion asks for confirmation). **+ Add profile** starts a new, initially blank profile and switches to it immediately, so you can fill it right away. Everything persists to `config.json`.
 - **Adjustable bar height** — right-click the dock → **Settings** opens a modal with a **Bar height** slider (25%–90% of the screen height, default 50%) that resizes the dock **in real time** as you drag, plus a reset icon (↻) that restores the default. The choice persists to `config.json`.
 - **Adjustable panel opacity** — the same **Settings** modal has a **Panel opacity** slider (20%–100%, default 84% — the original hardcoded translucency) that changes the dock's dark background opacity **in real time** as you drag, with its own reset icon (↻). Icons, the active pill and the border keep their own colors, so the dock stays readable at any opacity. The choice persists to `config.json`.
 - **Docking position** — the same **Settings** modal lets you pick **where the bar docks**: one option per connected monitor × edge (e.g. *Left edge — Primary*, *Right edge — Primary*, *Left edge — Right of primary*, …), labeled by each screen's geometric role relative to the primary. Options whose flush edge faces another screen (inner seams) are **grayed out and can't be selected**: at a seam the auto-hide trigger would need pixel-precise aiming, because the cursor can slide across the seam onto the neighbor screen. Outer-edge positions are overshoot-proof — "slide the mouse to the edge" always triggers. With three screens and the primary in the middle, only the left screen's left edge and the right screen's right edge are selectable. Changes apply in real time; the dock re-hugs the chosen edge instantly (rounded corners, hotzone and tooltip follow it). The default (right edge of the rightmost screen) matches the classic right-edge dock.
-- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel), **Settings** (bar height, panel opacity, docking position), and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
+- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the active profile), **Profiles** (switch / rename / duplicate / delete profiles), **Settings** (bar height, panel opacity, docking position), and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the side opposite the docked edge** (the docked edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
 
@@ -38,12 +39,19 @@ venv\Scripts\pythonw.exe main.py
 
 ```json
 {
-  "programs": [
-    { "name": "File Explorer", "exe": "explorer.exe" },
-    { "name": "Notepad", "exe": "notepad.exe" },
-    { "name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"] },
-    { "name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"] }
+  "profiles": [
+    {
+      "name": "General",
+      "programs": [
+        { "name": "File Explorer", "exe": "explorer.exe" },
+        { "name": "Notepad", "exe": "notepad.exe" },
+        { "name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"] },
+        { "name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"] }
+      ]
+    },
+    { "name": "Work", "programs": [] }
   ],
+  "active_profile": "General",
   "settings": {
     "bar_height_pct": 50,
     "panel_opacity_pct": 84,
@@ -53,7 +61,7 @@ venv\Scripts\pythonw.exe main.py
 }
 ```
 
-The device name is the monitor's Windows display device (as shown by `GetMonitorInfoW`, e.g. `\\.\DISPLAY2`). Easiest way to get it: pick the position in **Settings** and let the app write it. Older configs with `dock_screen` (`"primary"`/`"secondary"`) are migrated automatically on load.
+The device name is the monitor's Windows display device (as shown by `GetMonitorInfoW`, e.g. `\\.\DISPLAY2`). Easiest way to get it: pick the position in **Settings** and let the app write it. Older configs are migrated automatically on load: a flat `programs` list becomes the **General** profile, and legacy `dock_screen` (`"primary"`/`"secondary"`) becomes a device name. Every save also keeps writing `programs` as a mirror of the active profile, so older versions of the app can still read the file.
 
 ### Settings
 
@@ -64,7 +72,16 @@ The device name is the monitor's Windows display device (as shown by `GetMonitor
 | `settings.dock_side` | `"right"` | Which edge of the chosen monitor the dock hugs: `"left"` or `"right"`. The dock body stays inside the monitor; only its rounded corners move to the opposite edge. Set it via right-click → **Settings**. Only **outer-edge** positions are allowed: a combination whose flush edge faces another screen (an inner seam) is rejected in **Settings** (grayed out), and a forbidden position saved in `config.json` is normalized to an allowed one at startup. On a single-monitor setup both edges are outer edges, so all positions are allowed. |
 | `settings.dock_device` | *(no default — computed)* | Which monitor the dock attaches to, by Windows display device name (e.g. `\\.\DISPLAY2`). Any number of monitors is supported; the **Settings** dialog offers every connected screen × edge. A device that is no longer connected (unplugged / arrangement changed) triggers automatic re-anchoring to a valid position. Legacy `dock_screen` (`"primary"`/`"secondary"`) values are migrated automatically on load. |
 
+### Profiles
+
+| Field | Default | Description |
+|---|---|---|
+| `profiles` | *(built — General with the default program list)* | List of profiles; each is `{"name": str, "programs": [program, ...]}` — an independent app list with its own icons and order. The **General** profile always exists (it's inserted first when missing) and can't be renamed or deleted. Manage profiles from the dock's right-click → **Profiles** submenu. |
+| `active_profile` | `"General"` | Name of the profile whose apps the dock currently shows. Unknown or missing values fall back to **General**. The dock rewrites it whenever you switch. |
+
 ### Programs
+
+Program entries live inside a profile's `programs` list (see **Profiles** above). Fields:
 
 | Field | Required | Description |
 |---|---|---|
@@ -90,7 +107,7 @@ A `match` entry naming the real target process also works, but be careful with g
 
 Note: launching a `.bat` from the dock may open a console window, since the dock itself runs without one.
 
-Icons are rendered in the order listed in `config.json`. You can also reorder them by dragging icons up or down in the dock, or add/remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); all changes are saved to `config.json` immediately and take effect without a restart.
+Icons are rendered in the order listed in the active profile's `programs` list. You can also reorder them by dragging icons up or down in the dock, or add/remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); all changes are saved to `config.json` immediately and take effect without a restart.
 
 ## Behavior details
 
@@ -103,7 +120,8 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 - **Active indicator:** a small accent pill appears next to icons whose process is running (checked every 1.5 s). Positions never change. The pill travels with its icon when you reorder.
 - **Drag reorder:** pressing an icon and moving it ≥ 6 px starts a drag (the cursor changes to a move cursor); the icon jumps to whichever row the cursor crosses. Releasing saves the new order to `config.json`; the click that ends the drag never launches the app. The dock stays open while dragging even if the cursor briefly leaves its bounds.
 - **Icon tooltip:** hovering an icon for ~400 ms shows a small label to the left of the dock with the entry's configured title (falling back to its display name). The tooltip is a custom topmost label — the dock itself is always-on-top, which would hide a standard Qt tooltip behind the panel. It disappears when you move away, retract, or start a drag.
-- **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
+- **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the active profile. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
+- **Profiles:** right-click the dock → **Profiles** lists every profile, the active one check-marked. **Left-click** a profile switches the dock to its app list (icons rebuild, the choice persists). **Right-click a profile** opens **Rename / Duplicate / Delete** — the context-menu chain is dismissed first, so only that menu remains; on the default **General** profile, Rename and Delete are grayed out with tooltips explaining why. **+ Add profile** prompts for a name (a taken name gets a ` (2)`-style suffix), creates an empty profile and switches to it immediately. Rename pre-fills the current name, warns and aborts on a collision, and keeps the active profile active. Duplicate copies the app list into a new profile placed right after the source, without switching. Delete asks for confirmation; deleting the active profile falls back to **General**. Profile dialogs appear above the always-on-top dock, centered on its monitor, with hover-retract frozen while they're open.
 - **Settings (bar height):** right-click the dock → **Settings** opens a modal with a **Bar height** slider spanning 25%–90% of the monitor's height (default 50%). Dragging the slider resizes the dock **live**, while the dialog is open; the hover-retract timer is paused so the dock stays visible behind it. The ↻ icon resets to the default. The value is written to `config.json` when the dialog closes, but only if it changed.
 - **Settings (panel opacity):** the same modal has a **Panel opacity** slider (20%–100%, default 84% — the original hardcoded translucency) that changes the background fill's opacity **live** as you drag. Only the painted background changes; icons, the active pill and the border keep their colors. The ↻ icon resets to the default, and the value persists with the rest of the settings when the dialog closes.
 - **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
@@ -113,7 +131,7 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 ```
 main.py          dock window, polling state machine, launch/switch logic
 win32_utils.py   ctypes Win32 helpers (monitors, cursor, windows, DWM, icons)
-config.json      curated program list
+config.json      profiles, app lists, settings
 requirements.txt PySide6 (pre-compiled wheels only)
 launch.bat       venv bootstrap + silent launcher
 venv/            local virtual environment (created on first run)
