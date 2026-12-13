@@ -26,6 +26,7 @@
   ],
   "settings": {
     "bar_height_pct": 50,
+    "panel_opacity_pct": 84,
     "dock_side": "right",
     "dock_device": "\\\\.\\DISPLAY2"
   }

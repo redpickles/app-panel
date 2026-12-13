@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.0.0"
+__version__ = "0.2.0.1"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -64,6 +64,9 @@ PANEL_WIDTH_LOGICAL = 72       # dock width in logical (DPI-independent) px
 MIN_BAR_HEIGHT_PCT = 25        # slider minimum: dock height as % of monitor height
 DEFAULT_BAR_HEIGHT_PCT = 50    # default dock height (% of monitor height)
 MAX_BAR_HEIGHT_PCT = 90        # slider maximum: dock height as % of monitor height
+MIN_PANEL_OPACITY_PCT = 20     # slider minimum: panel background opacity
+DEFAULT_PANEL_OPACITY_PCT = 84  # default: the panel's original hardcoded alpha (215/255)
+MAX_PANEL_OPACITY_PCT = 100    # slider maximum: panel background opacity
 DOCK_SIDES = ("left", "right")           # which edge of the screen the dock hugs
 DEFAULT_DOCK_SIDE = "right"
 #: Legacy ``dock_screen`` values, still migrated to device names on load.
@@ -141,7 +144,8 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     """Load user settings from ``config.json``, normalized to valid values.
 
     Unknown or malformed values fall back to the defaults; ``bar_height_pct``
-    is clamped to the slider's allowed range. The dock position is
+    and ``panel_opacity_pct`` are clamped to the sliders' allowed ranges.
+    The dock position is
     ``dock_side`` + ``dock_device`` (a monitor device name like
     ``\\\\.\\DISPLAY2``); the legacy ``dock_screen`` key ("primary"/"secondary")
     is migrated to a device name on load. An unresolvable device stays empty
@@ -155,6 +159,12 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     except (TypeError, ValueError):
         pct = DEFAULT_BAR_HEIGHT_PCT
     pct = min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, pct))
+
+    try:
+        opacity = int(raw.get("panel_opacity_pct", DEFAULT_PANEL_OPACITY_PCT))
+    except (TypeError, ValueError):
+        opacity = DEFAULT_PANEL_OPACITY_PCT
+    opacity = min(MAX_PANEL_OPACITY_PCT, max(MIN_PANEL_OPACITY_PCT, opacity))
 
     side = str(raw.get("dock_side", DEFAULT_DOCK_SIDE)).strip().lower()
     if side not in DOCK_SIDES:
@@ -174,6 +184,7 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
 
     return {
         "bar_height_pct": pct,
+        "panel_opacity_pct": opacity,
         "dock_side": side,
         "dock_device": device,
     }
@@ -372,11 +383,13 @@ class _Panel(QWidget):
     panel paints its own background and border. ``side`` selects the flush
     edge: ``"right"`` (dock hugs the monitor's right edge, left corners
     rounded) or ``"left"`` (hugs the left edge, right corners rounded).
+    ``opacity_pct`` sets the background fill's opacity (Settings slider).
     """
 
     def __init__(self, parent=None, side: str = "right"):
         super().__init__(parent)
         self.side = side
+        self.opacity_pct = DEFAULT_PANEL_OPACITY_PCT
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -410,7 +423,10 @@ class _Panel(QWidget):
             path.quadTo(rect.left(), rect.top(), rect.left() + r, rect.top())
         path.closeSubpath()
 
-        painter.fillPath(path, QColor(28, 28, 30, 215))
+        # Panel background opacity (Settings slider); icons, pill and
+        # border keep their own colors, so the dock stays readable.
+        alpha = round(self.opacity_pct * 255 / 100)
+        painter.fillPath(path, QColor(28, 28, 30, alpha))
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor(255, 255, 255, 36), 1))
         painter.drawPath(path)
@@ -545,13 +561,14 @@ class _AppButton(QToolButton):
 
 
 class _SettingsDialog(QDialog):
-    """Settings modal: bar-height slider and docking position.
+    """Settings modal: bar-height slider, panel-opacity slider, docking position.
 
-    Both controls apply live through the dock (``set_bar_height`` /
-    ``set_dock_position``): the dock recomputes and repositions itself
-    immediately, even though the hover-poll timer is frozen while the
-    dialog is open. Values are written to ``config.json`` only after the
-    dialog closes, and only when something actually changed.
+    All controls apply live through the dock (``set_bar_height`` /
+    ``set_panel_opacity`` / ``set_dock_position``): the dock recomputes
+    and repositions itself immediately, even though the hover-poll timer
+    is frozen while the dialog is open. Values are written to
+    ``config.json`` only after the dialog closes, and only when something
+    actually changed.
     """
 
     def __init__(self, dock: "AppPanelDock", settings: dict, parent=None):
@@ -599,6 +616,44 @@ class _SettingsDialog(QDialog):
         layout.addLayout(row)
         self._update_label(settings["bar_height_pct"])
         self._slider.valueChanged.connect(self._on_slider_changed)
+
+        # -- panel opacity ----------------------------------------------------
+        opacity_title = QLabel("Panel opacity")
+        opacity_title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(opacity_title)
+
+        opacity_row = QHBoxLayout()
+        opacity_row.setSpacing(8)
+
+        self._opacity_slider = QSlider(Qt.Horizontal)
+        self._opacity_slider.setRange(MIN_PANEL_OPACITY_PCT, MAX_PANEL_OPACITY_PCT)
+        self._opacity_slider.setValue(settings["panel_opacity_pct"])
+        self._opacity_slider.setToolTip(
+            "Opacity of the dock's dark background panel"
+        )
+        opacity_row.addWidget(self._opacity_slider, 1)
+
+        self._opacity_label = QLabel()
+        self._opacity_label.setMinimumWidth(42)
+        opacity_row.addWidget(self._opacity_label)
+
+        opacity_reset = QToolButton()
+        opacity_reset.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
+        opacity_reset.setToolTip(
+            f"Reset panel opacity to default ({DEFAULT_PANEL_OPACITY_PCT}%)"
+        )
+        opacity_reset.setAutoRaise(True)
+        opacity_reset.setCursor(Qt.PointingHandCursor)
+        opacity_reset.clicked.connect(
+            lambda: self._opacity_slider.setValue(DEFAULT_PANEL_OPACITY_PCT)
+        )
+        opacity_row.addWidget(opacity_reset)
+
+        layout.addLayout(opacity_row)
+        self._update_opacity_label(settings["panel_opacity_pct"])
+        self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
 
         # -- docking position --------------------------------------------------
         pos_title = QLabel("Docking position")
@@ -651,6 +706,10 @@ class _SettingsDialog(QDialog):
         self._update_label(value)
         self._dock.set_bar_height(value)
 
+    def _on_opacity_changed(self, value: int) -> None:
+        self._update_opacity_label(value)
+        self._dock.set_panel_opacity(value)
+
     def _on_dock_choice(self, _checked: bool) -> None:
         for (side, device), btn in self._dock_buttons.items():
             if btn.isChecked():
@@ -659,6 +718,9 @@ class _SettingsDialog(QDialog):
 
     def _update_label(self, value: int) -> None:
         self._value_label.setText(f"{value}%")
+
+    def _update_opacity_label(self, value: int) -> None:
+        self._opacity_label.setText(f"{value}%")
 
 
 class AppPanelDock(QWidget):
@@ -740,6 +802,7 @@ class AppPanelDock(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
 
         self._panel = _Panel(self, self._settings["dock_side"])
+        self._panel.opacity_pct = self._settings["panel_opacity_pct"]
         outer.addWidget(self._panel)
 
         self._layout = QVBoxLayout(self._panel)
@@ -1001,6 +1064,21 @@ class AppPanelDock(QWidget):
             return
         self._settings["bar_height_pct"] = pct
         self._apply_geometry()
+
+    def set_panel_opacity(self, pct: int) -> None:
+        """Apply a new panel background opacity live (settings dialog slider).
+
+        Only the panel's painted background changes — icons, the active
+        pill and the border keep their own colors — so the dock stays
+        readable even at low opacity. No geometry is affected; the value
+        is persisted when the settings dialog closes.
+        """
+        pct = min(MAX_PANEL_OPACITY_PCT, max(MIN_PANEL_OPACITY_PCT, int(pct)))
+        if pct == self._settings["panel_opacity_pct"]:
+            return
+        self._settings["panel_opacity_pct"] = pct
+        self._panel.opacity_pct = pct
+        self._panel.update()
 
     def set_dock_position(self, side: str, device: str) -> None:
         """Apply a new dock side/screen live (settings dialog radios).
@@ -1328,6 +1406,8 @@ def _selftest() -> int:
     print(
         f"[PASS] settings: bar height {settings['bar_height_pct']}% "
         f"(range {MIN_BAR_HEIGHT_PCT}-{MAX_BAR_HEIGHT_PCT}%), "
+        f"panel opacity {settings['panel_opacity_pct']}% "
+        f"(range {MIN_PANEL_OPACITY_PCT}-{MAX_PANEL_OPACITY_PCT}%), "
         f"dock at {settings['dock_side']} edge of {settings['dock_device']}"
     )
 
