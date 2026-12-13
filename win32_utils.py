@@ -31,6 +31,9 @@ WS_EX_TOOLWINDOW = 0x00000080
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_CLOAKED = 14
 
+#: MONITORINFOF_PRIMARY flag bit in ``MONITORINFO.dwFlags``.
+MONITORINFOF_PRIMARY = 1
+
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TH32CS_SNAPPROCESS = 0x00000002
 
@@ -125,6 +128,110 @@ def get_monitor_dpi(device: str) -> float:
         return dpi / 96.0 if dpi else 1.0
     finally:
         gdi32.DeleteDC(hdc)
+
+
+_monitor_cache_key: tuple | None = None
+_monitor_cache: list[dict] = []
+
+
+def get_monitors() -> list[dict]:
+    """Return every connected monitor, in physical pixels.
+
+    Result keys per monitor: ``left``, ``top``, ``right``, ``bottom``,
+    ``device``, ``primary`` (bool). Enumerates by sampling a grid of
+    points across the virtual screen and resolving each with
+    ``MonitorFromPoint`` / ``GetMonitorInfoW`` — ``EnumDisplayMonitors``
+    delivered NULL handles on some machines, so it is not used. Results
+    are cached until the virtual-screen metrics change; do not mutate the
+    returned list.
+    """
+    global _monitor_cache_key, _monitor_cache
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    if vw <= 0 or vh <= 0:
+        return []
+    key = (vx, vy, vw, vh)
+    if key == _monitor_cache_key:
+        return _monitor_cache
+
+    monitors: dict[str, dict] = {}
+    steps = 24  # grid resolution: any reasonably sized monitor is hit
+    for i in range(steps):
+        for j in range(steps):
+            point = wintypes.POINT(
+                vx + int(vw * (i + 0.5) / steps),
+                vy + int(vh * (j + 0.5) / steps),
+            )
+            hmon = user32.MonitorFromPoint(point, 0)  # MONITOR_DEFAULTTONULL
+            if not hmon:
+                continue
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                continue
+            device = info.szDevice
+            if device in monitors:
+                continue
+            rect = info.rcMonitor
+            monitors[device] = {
+                "left": rect.left,
+                "top": rect.top,
+                "right": rect.right,
+                "bottom": rect.bottom,
+                "device": device,
+                "primary": bool(info.dwFlags & MONITORINFOF_PRIMARY),
+            }
+    _monitor_cache_key = key
+    _monitor_cache = list(monitors.values())
+    return _monitor_cache
+
+
+def get_primary_monitor() -> dict | None:
+    """The monitor flagged primary; falls back to the one anchored at (0, 0)."""
+    monitors = get_monitors()
+    if not monitors:
+        return None
+    for monitor in monitors:
+        if monitor["primary"]:
+            return monitor
+    for monitor in monitors:
+        if monitor["left"] == 0 and monitor["top"] == 0:
+            return monitor
+    return monitors[0]
+
+
+def get_secondary_monitor() -> dict | None:
+    """The non-primary monitor closest to the primary one ("second" screen).
+
+    With exactly two monitors this is simply the other one. Returns None
+    when only one monitor is connected.
+    """
+    monitors = get_monitors()
+    primary = get_primary_monitor()
+    if primary is None or len(monitors) < 2:
+        return None
+
+    def _center(monitor: dict) -> tuple[float, float]:
+        return (
+            (monitor["left"] + monitor["right"]) / 2.0,
+            (monitor["top"] + monitor["bottom"]) / 2.0,
+        )
+
+    px, py = _center(primary)
+    best: dict | None = None
+    best_dist: float | None = None
+    for monitor in monitors:
+        if monitor is primary:
+            continue
+        mx, my = _center(monitor)
+        dist = (mx - px) ** 2 + (my - py) ** 2
+        if best_dist is None or dist < best_dist:
+            best, best_dist = monitor, dist
+    return best
 
 
 def get_cursor_pos() -> tuple[int, int]:

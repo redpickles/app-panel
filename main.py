@@ -1,9 +1,11 @@
 """App Panel -- a lightweight, auto-hiding edge dock for Windows 11.
 
-A curated launchbar / app switcher that sticks to the outer right edge of
-the rightmost monitor. It never populates with arbitrary running windows:
-only the programs listed in ``config.json`` are shown, and their order can
-be rearranged by dragging icons up or down (persisted to ``config.json``).
+A curated launchbar / app switcher that hugs a chosen edge of a chosen
+monitor (primary or secondary, left or right — see ``config.json`` settings;
+default: the right edge of the secondary monitor). It never populates with
+arbitrary running windows: only the programs listed in ``config.json`` are
+shown, and their order can be rearranged by dragging icons up or down
+(persisted to ``config.json``).
 
 Run with ``launch.bat`` (or ``venv\\Scripts\\pythonw.exe main.py``).
 """
@@ -29,6 +31,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QRadioButton,
     QSlider,
     QStyle,
     QToolButton,
@@ -47,7 +51,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.6"
+__version__ = "0.1.1.7"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -60,6 +64,11 @@ PANEL_WIDTH_LOGICAL = 72       # dock width in logical (DPI-independent) px
 MIN_BAR_HEIGHT_PCT = 25        # slider minimum: dock height as % of monitor height
 DEFAULT_BAR_HEIGHT_PCT = 50    # default dock height (% of monitor height)
 MAX_BAR_HEIGHT_PCT = 90        # slider maximum: dock height as % of monitor height
+DOCK_SIDES = ("left", "right")           # which edge of the screen the dock hugs
+DOCK_SCREENS = ("primary", "secondary")  # which monitor the dock attaches to
+DEFAULT_DOCK_SIDE = "right"
+DEFAULT_DOCK_SCREEN = "secondary"        # = old rightmost-monitor behavior when
+                                         # the secondary screen sits on the right
 ICON_SIZE = 32                 # icon size in logical px
 CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
@@ -132,7 +141,8 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     """Load user settings from ``config.json``, normalized to valid values.
 
     Unknown or malformed values fall back to the defaults; ``bar_height_pct``
-    is clamped to the slider's allowed range.
+    is clamped to the slider's allowed range and the docking choices are
+    restricted to their known options.
     """
     raw = _read_config_data(path).get("settings")
     if not isinstance(raw, dict):
@@ -141,8 +151,19 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
         pct = int(raw.get("bar_height_pct", DEFAULT_BAR_HEIGHT_PCT))
     except (TypeError, ValueError):
         pct = DEFAULT_BAR_HEIGHT_PCT
+    pct = min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, pct))
+
+    side = str(raw.get("dock_side", DEFAULT_DOCK_SIDE)).strip().lower()
+    if side not in DOCK_SIDES:
+        side = DEFAULT_DOCK_SIDE
+    screen = str(raw.get("dock_screen", DEFAULT_DOCK_SCREEN)).strip().lower()
+    if screen not in DOCK_SCREENS:
+        screen = DEFAULT_DOCK_SCREEN
+
     return {
-        "bar_height_pct": min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, pct))
+        "bar_height_pct": pct,
+        "dock_side": side,
+        "dock_screen": screen,
     }
 
 
@@ -191,12 +212,18 @@ def _set_slide(self, value: float) -> None:
 
 
 class _Panel(QWidget):
-    """Dark translucent panel with 12 px rounded corners on the left side only.
+    """Dark translucent panel with rounded corners opposite the docked edge.
 
-    The right edge sits flush against the monitor edge, so only the two
-    left corners are rounded. QSS can't do per-corner radii, so the panel
-    paints its own background and border.
+    The flush edge sits against the monitor edge, so only the two corners
+    on the inward side are rounded. QSS can't do per-corner radii, so the
+    panel paints its own background and border. ``side`` selects the flush
+    edge: ``"right"`` (dock hugs the monitor's right edge, left corners
+    rounded) or ``"left"`` (hugs the left edge, right corners rounded).
     """
+
+    def __init__(self, parent=None, side: str = "right"):
+        super().__init__(parent)
+        self.side = side
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -205,13 +232,24 @@ class _Panel(QWidget):
         r = CORNER_RADIUS
         rect = self.rect()
         path = QPainterPath()
-        path.moveTo(rect.left() + r, rect.top())
-        path.lineTo(rect.right(), rect.top())
-        path.lineTo(rect.right(), rect.bottom())
-        path.lineTo(rect.left() + r, rect.bottom())
-        path.quadTo(rect.left(), rect.bottom(), rect.left(), rect.bottom() - r)
-        path.lineTo(rect.left(), rect.top() + r)
-        path.quadTo(rect.left(), rect.top(), rect.left() + r, rect.top())
+        if self.side == "left":
+            # Flush against the monitor's left edge: round the right corners.
+            path.moveTo(rect.left(), rect.top())
+            path.lineTo(rect.right() - r, rect.top())
+            path.quadTo(rect.right(), rect.top(), rect.right(), rect.top() + r)
+            path.lineTo(rect.right(), rect.bottom() - r)
+            path.quadTo(rect.right(), rect.bottom(), rect.right() - r, rect.bottom())
+            path.lineTo(rect.left(), rect.bottom())
+            path.lineTo(rect.left(), rect.top())
+        else:
+            # Flush against the monitor's right edge: round the left corners.
+            path.moveTo(rect.left() + r, rect.top())
+            path.lineTo(rect.right(), rect.top())
+            path.lineTo(rect.right(), rect.bottom())
+            path.lineTo(rect.left() + r, rect.bottom())
+            path.quadTo(rect.left(), rect.bottom(), rect.left(), rect.bottom() - r)
+            path.lineTo(rect.left(), rect.top() + r)
+            path.quadTo(rect.left(), rect.top(), rect.left() + r, rect.top())
         path.closeSubpath()
 
         painter.fillPath(path, QColor(28, 28, 30, 215))
@@ -253,6 +291,19 @@ class _HoverTip(QLabel):
             max(fm.height() + 12, 26),
         )
         self.move(right_x - self.width(), center_y - self.height() // 2)
+        self.show()
+        self.raise_()
+
+    def show_at_left(self, text: str, left_x: int, center_y: int) -> None:
+        """Show ``text`` with its left edge at ``left_x`` and vertical
+        centre at ``center_y`` (global logical coordinates)."""
+        self.setText(text)
+        fm = self.fontMetrics()
+        self.setFixedSize(
+            max(fm.horizontalAdvance(text) + 20, 48),
+            max(fm.height() + 12, 26),
+        )
+        self.move(left_x, center_y - self.height() // 2)
         self.show()
         self.raise_()
 
@@ -336,16 +387,16 @@ class _AppButton(QToolButton):
 
 
 class _SettingsDialog(QDialog):
-    """Settings modal: bar-height slider with live preview and a reset icon.
+    """Settings modal: bar-height slider and docking position.
 
-    Moving the slider applies the new bar height in real time via
-    ``dock.set_bar_height`` (the dock recomputes and repositions itself
+    Both controls apply live through the dock (``set_bar_height`` /
+    ``set_dock_position``): the dock recomputes and repositions itself
     immediately, even though the hover-poll timer is frozen while the
-    dialog is open). The value is written to ``config.json`` only after the
-    dialog closes, and only when it actually changed.
+    dialog is open. Values are written to ``config.json`` only after the
+    dialog closes, and only when something actually changed.
     """
 
-    def __init__(self, dock: "AppPanelDock", current_pct: int, parent=None):
+    def __init__(self, dock: "AppPanelDock", settings: dict, parent=None):
         super().__init__(parent)
         self._dock = dock
         self.setWindowTitle("Settings")
@@ -355,6 +406,7 @@ class _SettingsDialog(QDialog):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
 
+        # -- bar height ------------------------------------------------------
         title = QLabel("Bar height")
         title.setStyleSheet("font-weight: bold;")
         layout.addWidget(title)
@@ -364,7 +416,7 @@ class _SettingsDialog(QDialog):
 
         self._slider = QSlider(Qt.Horizontal)
         self._slider.setRange(MIN_BAR_HEIGHT_PCT, MAX_BAR_HEIGHT_PCT)
-        self._slider.setValue(current_pct)
+        self._slider.setValue(settings["bar_height_pct"])
         self._slider.setToolTip(
             "Dock height as a percentage of the monitor's height"
         )
@@ -378,7 +430,7 @@ class _SettingsDialog(QDialog):
         reset.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
         )
-        reset.setToolTip(f"Reset to default ({DEFAULT_BAR_HEIGHT_PCT}%)")
+        reset.setToolTip(f"Reset bar height to default ({DEFAULT_BAR_HEIGHT_PCT}%)")
         reset.setAutoRaise(True)
         reset.setCursor(Qt.PointingHandCursor)
         reset.clicked.connect(
@@ -387,17 +439,57 @@ class _SettingsDialog(QDialog):
         row.addWidget(reset)
 
         layout.addLayout(row)
-        self._update_label(current_pct)
+        self._update_label(settings["bar_height_pct"])
+        self._slider.valueChanged.connect(self._on_slider_changed)
+
+        # -- docking position --------------------------------------------------
+        pos_title = QLabel("Docking position")
+        pos_title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(pos_title)
+
+        self._edge_group = QButtonGroup(self)
+        edge_row = QHBoxLayout()
+        edge_row.setSpacing(16)
+        edge_row.addWidget(QLabel("Edge:"))
+        self._left_btn = QRadioButton("Left")
+        self._right_btn = QRadioButton("Right")
+        for btn in (self._left_btn, self._right_btn):
+            self._edge_group.addButton(btn)
+            edge_row.addWidget(btn)
+        (self._left_btn if settings["dock_side"] == "left" else self._right_btn).setChecked(True)
+        edge_row.addStretch(1)
+        layout.addLayout(edge_row)
+
+        self._screen_group = QButtonGroup(self)
+        screen_row = QHBoxLayout()
+        screen_row.setSpacing(16)
+        screen_row.addWidget(QLabel("Screen:"))
+        self._primary_btn = QRadioButton("Primary")
+        self._secondary_btn = QRadioButton("Secondary")
+        for btn in (self._primary_btn, self._secondary_btn):
+            self._screen_group.addButton(btn)
+            screen_row.addWidget(btn)
+        (self._primary_btn if settings["dock_screen"] == "primary" else self._secondary_btn).setChecked(True)
+        screen_row.addStretch(1)
+        layout.addLayout(screen_row)
+
+        # Connect only after the initial state is set, so building the dialog
+        # never fires a (partial) change.
+        for btn in (self._left_btn, self._right_btn, self._primary_btn, self._secondary_btn):
+            btn.toggled.connect(self._on_dock_choice)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-        self._slider.valueChanged.connect(self._on_slider_changed)
-
     def _on_slider_changed(self, value: int) -> None:
         self._update_label(value)
         self._dock.set_bar_height(value)
+
+    def _on_dock_choice(self, _checked: bool) -> None:
+        side = "left" if self._left_btn.isChecked() else "right"
+        screen = "primary" if self._primary_btn.isChecked() else "secondary"
+        self._dock.set_dock_position(side, screen)
 
     def _update_label(self, value: int) -> None:
         self._value_label.setText(f"{value}%")
@@ -471,7 +563,7 @@ class AppPanelDock(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        self._panel = _Panel(self)
+        self._panel = _Panel(self, self._settings["dock_side"])
         outer.addWidget(self._panel)
 
         self._layout = QVBoxLayout(self._panel)
@@ -532,13 +624,21 @@ class AppPanelDock(QWidget):
         self._tip_timer.start()
 
     def _show_tip(self) -> None:
-        """Place the tooltip just left of the dock, centred on its icon."""
+        """Place the tooltip just beside the dock, centred on its icon.
+
+        The tooltip always sits on the inward side of the dock (opposite
+        the flush edge), so it never leaves the dock's monitor.
+        """
         button = self._tip_button
         if button is None or not self.isVisible():
             return
         center_y = button.mapToGlobal(QPoint(0, 0)).y() + button.height() // 2
-        dock_left = self.mapToGlobal(QPoint(0, 0)).x()
-        self._tip.show_at(self._tip_text, dock_left - 8, center_y)
+        if self._settings["dock_side"] == "left":
+            dock_right = self.mapToGlobal(QPoint(self.width(), 0)).x()
+            self._tip.show_at_left(self._tip_text, dock_right + 8, center_y)
+        else:
+            dock_left = self.mapToGlobal(QPoint(0, 0)).x()
+            self._tip.show_at(self._tip_text, dock_left - 8, center_y)
 
     def _cancel_tip(self) -> None:
         self._tip_timer.stop()
@@ -635,6 +735,17 @@ class AppPanelDock(QWidget):
             return QIcon()
 
     # -- geometry -----------------------------------------------------------
+    def _resolve_monitor(self) -> dict | None:
+        """The monitor the dock attaches to, per the ``dock_screen`` setting.
+
+        ``secondary`` falls back to the primary monitor when only one
+        monitor is connected.
+        """
+        if self._settings["dock_screen"] == "primary":
+            return win32.get_primary_monitor()
+        monitor = win32.get_secondary_monitor()
+        return monitor if monitor is not None else win32.get_primary_monitor()
+
     def _update_geometry(self, monitor: dict) -> None:
         """Recompute the dock rectangle from live monitor metrics."""
         if monitor["device"] != self._device:
@@ -648,38 +759,75 @@ class AppPanelDock(QWidget):
         self._phys_h = phys_h
         self._panel_top = monitor["top"] + (height - phys_h) // 2
         self._panel_bottom = self._panel_top + phys_h
-        self._panel_left = monitor["right"] - self._phys_w
-        self._panel_right = monitor["right"]
+        if self._settings["dock_side"] == "left":
+            self._panel_left = monitor["left"]
+            self._panel_right = monitor["left"] + self._phys_w
+        else:
+            self._panel_right = monitor["right"]
+            self._panel_left = monitor["right"] - self._phys_w
 
     def _position_window(self, slide: float) -> None:
         if not self._hwnd:
             return
-        x = self._panel_right - int(round(slide * self._phys_w))
+        if self._settings["dock_side"] == "left":
+            # Flush (slide 1): window starts at the left edge; hidden
+            # (slide 0): shifted a full width further left, off the edge.
+            x = self._panel_left - int(round((1.0 - slide) * self._phys_w))
+        else:
+            x = self._panel_right - int(round(slide * self._phys_w))
         win32.set_window_pos(self._hwnd, x, self._panel_top, self._phys_w, self._phys_h)
 
-    def set_bar_height(self, pct: int) -> None:
-        """Apply a new bar height live: percent of the monitor's height.
+    def _apply_geometry(self) -> None:
+        """Recompute the dock rectangle and reposition it live.
 
-        Called by the settings dialog while its slider moves. The dock's
-        rectangle is recomputed and repositioned immediately so the change
-        is visible in real time — needed because the hover-poll timer (the
-        only other caller of ``_update_geometry``) is frozen while the
-        dialog is open.
+        Used for setting changes made from the (open) Settings dialog,
+        where the hover-poll timer — the other caller of
+        ``_update_geometry`` — is frozen.
         """
-        pct = min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, int(pct)))
-        if pct == self._settings["bar_height_pct"]:
-            return
-        self._settings["bar_height_pct"] = pct
-        monitor = win32.get_rightmost_monitor()
+        monitor = self._resolve_monitor()
         if monitor is None:
             return
         self._update_geometry(monitor)
         if self.isVisible():
             self._position_window(self._slide)
 
+    def set_bar_height(self, pct: int) -> None:
+        """Apply a new bar height live: percent of the monitor's height.
+
+        Called by the settings dialog while its slider moves; the dock's
+        rectangle is recomputed and repositioned immediately so the change
+        is visible in real time.
+        """
+        pct = min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, int(pct)))
+        if pct == self._settings["bar_height_pct"]:
+            return
+        self._settings["bar_height_pct"] = pct
+        self._apply_geometry()
+
+    def set_dock_position(self, side: str, screen: str) -> None:
+        """Apply a new dock side/screen live (settings dialog radios).
+
+        The dock re-hugs the chosen edge of the chosen monitor at once:
+        the panel's rounded corners flip to the opposite side and the
+        window is repositioned (hotzone and tooltip follow automatically
+        on the next poll / hover).
+        """
+        side = side if side in DOCK_SIDES else DEFAULT_DOCK_SIDE
+        screen = screen if screen in DOCK_SCREENS else DEFAULT_DOCK_SCREEN
+        if (
+            side == self._settings["dock_side"]
+            and screen == self._settings["dock_screen"]
+        ):
+            return
+        self._settings["dock_side"] = side
+        self._settings["dock_screen"] = screen
+        self._panel.side = side
+        self._panel.update()
+        self._apply_geometry()
+
     # -- polling state machine ----------------------------------------------
     def _poll(self) -> None:
-        monitor = win32.get_rightmost_monitor()
+        monitor = self._resolve_monitor()
         if monitor is None:
             return
         self._update_geometry(monitor)
@@ -691,10 +839,17 @@ class AppPanelDock(QWidget):
 
     def _poll_hidden(self, now: float) -> None:
         x, y = win32.get_cursor_pos()
-        in_hotzone = (
-            x >= self._panel_right - win32.HOTZONE_PX
-            and self._panel_top <= y <= self._panel_bottom
-        )
+        # Trigger strip: the outermost 2 px at the dock's flush edge.
+        if self._settings["dock_side"] == "left":
+            in_hotzone = (
+                x <= self._panel_left + win32.HOTZONE_PX
+                and self._panel_top <= y <= self._panel_bottom
+            )
+        else:
+            in_hotzone = (
+                x >= self._panel_right - win32.HOTZONE_PX
+                and self._panel_top <= y <= self._panel_bottom
+            )
         # Never trigger while a mouse button is held (scrollbar drags,
         # window-control clicks, text selection sweeps).
         if in_hotzone and not win32.is_mouse_button_held():
@@ -825,11 +980,11 @@ class AppPanelDock(QWidget):
         Like the Set Title prompt, it is raised above the topmost dock and
         hover-retract is frozen while it's open, so the dock can't retract
         underneath it (hiding the dock would also hide its owned dialog).
-        Slider moves apply the bar height in real time; the value is
-        persisted when the dialog closes, but only if it changed.
+        Slider/radio changes apply in real time; the settings are
+        persisted when the dialog closes, but only if something changed.
         """
-        original_pct = self._settings["bar_height_pct"]
-        dialog = _SettingsDialog(self, original_pct, self)
+        original_settings = dict(self._settings)
+        dialog = _SettingsDialog(self, original_settings, self)
         dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
 
         # Center on the monitor that contains the dock so the dialog sits
@@ -853,7 +1008,7 @@ class AppPanelDock(QWidget):
             if was_running:
                 self._poll_timer.start()
 
-        if self._settings["bar_height_pct"] != original_pct:
+        if self._settings != original_settings:
             self._persist()
 
     # -- add / remove apps ------------------------------------------------------
@@ -959,12 +1114,19 @@ def _selftest() -> int:
     settings = load_settings()
     print(
         f"[PASS] settings: bar height {settings['bar_height_pct']}% "
-        f"(range {MIN_BAR_HEIGHT_PCT}-{MAX_BAR_HEIGHT_PCT}%)"
+        f"(range {MIN_BAR_HEIGHT_PCT}-{MAX_BAR_HEIGHT_PCT}%), "
+        f"dock at {settings['dock_side']} edge of {settings['dock_screen']} screen"
     )
 
-    monitor = win32.get_rightmost_monitor()
-    print(f"[{'PASS' if monitor else 'FAIL'}] rightmost monitor: {monitor}")
-    ok = ok and monitor is not None
+    monitors = win32.get_monitors()
+    print(f"[{'PASS' if monitors else 'FAIL'}] monitors: {len(monitors)}")
+    for monitor in monitors:
+        role = "primary" if monitor["primary"] else "secondary"
+        print(
+            f"    - {role}: {monitor['device']} "
+            f"({monitor['right'] - monitor['left']}x{monitor['bottom'] - monitor['top']})"
+        )
+    ok = ok and bool(monitors)
 
     x, y = win32.get_cursor_pos()
     print(f"[PASS] cursor position: ({x}, {y})")
