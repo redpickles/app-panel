@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPushButton,
     QRadioButton,
     QSlider,
     QStyle,
@@ -55,7 +56,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.1.2"
+__version__ = "0.2.2.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -252,8 +253,8 @@ def load_config(path: str = CONFIG_PATH) -> list[dict]:
     return profile["entries"]
 
 
-def load_settings(path: str = CONFIG_PATH) -> dict:
-    """Load user settings from ``config.json``, normalized to valid values.
+def _settings_from_raw(config: dict) -> dict:
+    """Normalize the ``settings`` mapping of a config dict to valid values.
 
     Unknown or malformed values fall back to the defaults; ``bar_height_pct``
     and ``panel_opacity_pct`` are clamped to the sliders' allowed ranges.
@@ -263,7 +264,7 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     is migrated to a device name on load. An unresolvable device stays empty
     here — the dock re-anchors it to a valid position at startup.
     """
-    raw = _read_config_data(path).get("settings")
+    raw = config.get("settings")
     if not isinstance(raw, dict):
         raw = {}
     try:
@@ -300,6 +301,11 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
         "dock_side": side,
         "dock_device": device,
     }
+
+
+def load_settings(path: str = CONFIG_PATH) -> dict:
+    """Load user settings from ``config.json``, normalized to valid values."""
+    return _settings_from_raw(_read_config_data(path))
 
 
 def find_monitor(device: str) -> dict | None:
@@ -443,6 +449,25 @@ def dock_options() -> list[tuple[str, str, str, bool]]:
     return options
 
 
+def _clean_programs(entries: list[dict]) -> list[dict]:
+    """Dock entries as config program items (user-editable keys only).
+
+    The derived ``resolved`` path is dropped so the file stays clean and
+    re-loadable.
+    """
+    out = []
+    for e in entries:
+        item = {"name": e["name"], "exe": e["exe"]}
+        if e.get("icon"):
+            item["icon"] = e["icon"]
+        if e.get("title"):
+            item["title"] = e["title"]
+        if e.get("match"):
+            item["match"] = e["match"]
+        out.append(item)
+    return out
+
+
 def save_config(
     profiles: list[dict],
     active_profile: str = DEFAULT_PROFILE_NAME,
@@ -468,25 +493,12 @@ def save_config(
         # read) — never overwrite it; its data must survive.
         return
 
-    def _clean(entries: list[dict]) -> list[dict]:
-        out = []
-        for e in entries:
-            item = {"name": e["name"], "exe": e["exe"]}
-            if e.get("icon"):
-                item["icon"] = e["icon"]
-            if e.get("title"):
-                item["title"] = e["title"]
-            if e.get("match"):
-                item["match"] = e["match"]
-            out.append(item)
-        return out
-
     data["profiles"] = [
-        {"name": p["name"], "programs": _clean(p["entries"])} for p in profiles
+        {"name": p["name"], "programs": _clean_programs(p["entries"])} for p in profiles
     ]
     data["active_profile"] = active_profile
     active = next((p for p in profiles if p["name"] == active_profile), None)
-    data["programs"] = _clean(active["entries"]) if active else []
+    data["programs"] = _clean_programs(active["entries"]) if active else []
     if settings is not None:
         data["settings"] = settings
     # Atomic write: render to a per-process temp file first, then swap it
@@ -504,6 +516,71 @@ def save_config(
             os.remove(tmp)
         except OSError:
             pass
+
+
+def _build_backup(
+    profiles: list[dict],
+    active_profile: str,
+    settings: dict,
+) -> dict:
+    """All app data as a backup dict: profiles, active profile and settings.
+
+    The shape mirrors the parts of ``config.json`` this app manages, so
+    ``_parse_backup`` reads it back unchanged. ``app_panel_backup`` /
+    ``version`` / ``exported_at`` are informational metadata for humans.
+    """
+    return {
+        "app_panel_backup": True,
+        "version": __version__,
+        "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "profiles": [
+            {"name": p["name"], "programs": _clean_programs(p["entries"])}
+            for p in profiles
+        ],
+        "active_profile": active_profile,
+        "settings": dict(settings),
+    }
+
+
+def _parse_backup(raw: dict) -> tuple[list[dict], str, dict | None] | None:
+    """Validate parsed backup JSON; None when it isn't an App Panel backup.
+
+    Expects the shape ``_build_backup`` writes. Profiles and entries are
+    normalized exactly like a ``config.json`` load, the default ``General``
+    profile is ensured, and an unknown active profile falls back to it.
+    ``settings`` is None when the file carries none — the caller keeps its
+    current settings. Any JSON without usable profile data is rejected, so
+    an arbitrary file can never silently replace the panel with defaults.
+    """
+    data = raw.get("profiles")
+    if not isinstance(data, list):
+        return None
+    profiles: list[dict] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "")).strip()
+        if not name:
+            continue
+        entries: list[dict] = []
+        programs = item.get("programs")
+        if isinstance(programs, list):
+            for prog in programs:
+                entry = _normalize_entry(prog)
+                if entry is not None:
+                    entries.append(entry)
+        profiles.append({"name": name, "entries": entries})
+    if not profiles:
+        return None
+    if not any(p["name"] == DEFAULT_PROFILE_NAME for p in profiles):
+        profiles.insert(0, {"name": DEFAULT_PROFILE_NAME, "entries": []})
+    active = str(raw.get("active_profile", "")).strip()
+    if not any(p["name"] == active for p in profiles):
+        active = DEFAULT_PROFILE_NAME
+    settings = (
+        _settings_from_raw(raw) if isinstance(raw.get("settings"), dict) else None
+    )
+    return profiles, active, settings
 
 
 def _get_slide(self) -> float:
@@ -742,7 +819,7 @@ class _ProfilesMenu(QMenu):
 
 
 class _SettingsDialog(QDialog):
-    """Settings modal: bar-height slider, panel-opacity slider, docking position.
+    """Settings modal: bar-height slider, panel-opacity slider, docking position, backup.
 
     All controls apply live through the dock (``set_bar_height`` /
     ``set_panel_opacity`` / ``set_dock_position``): the dock recomputes
@@ -750,11 +827,18 @@ class _SettingsDialog(QDialog):
     is frozen while the dialog is open. Values are written to
     ``config.json`` only after the dialog closes, and only when something
     actually changed.
+
+    The **Export json** / **Import json** buttons only record the request and
+    close the dialog (``_export_requested`` / ``_import_requested``); the dock
+    runs the file pickers afterwards, outside the modal loop — the same
+    pattern as **Add app**.
     """
 
     def __init__(self, dock: "AppPanelDock", settings: dict, parent=None):
         super().__init__(parent)
         self._dock = dock
+        self._export_requested = False
+        self._import_requested = False
         self.setWindowTitle("Settings")
         self.setMinimumWidth(360)
 
@@ -879,6 +963,36 @@ class _SettingsDialog(QDialog):
         for btn in self._dock_buttons.values():
             btn.toggled.connect(self._on_dock_choice)
 
+        # -- backup -------------------------------------------------------------
+        backup_title = QLabel("Backup")
+        backup_title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(backup_title)
+
+        backup_note = QLabel(
+            "Save everything — all profiles, their apps and these settings — "
+            "to a JSON file, or restore it from one."
+        )
+        backup_note.setWordWrap(True)
+        backup_note.setStyleSheet("color: #9a9a9a;")
+        layout.addWidget(backup_note)
+
+        backup_row = QHBoxLayout()
+        backup_row.setSpacing(8)
+        export_btn = QPushButton("Export json")
+        export_btn.setToolTip(
+            "Write all profiles and settings to a JSON backup file"
+        )
+        export_btn.clicked.connect(self._on_export_clicked)
+        backup_row.addWidget(export_btn)
+        import_btn = QPushButton("Import json")
+        import_btn.setToolTip(
+            "Replace profiles and settings from a JSON backup file"
+        )
+        import_btn.clicked.connect(self._on_import_clicked)
+        backup_row.addWidget(import_btn)
+        backup_row.addStretch(1)
+        layout.addLayout(backup_row)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -902,6 +1016,16 @@ class _SettingsDialog(QDialog):
 
     def _update_opacity_label(self, value: int) -> None:
         self._opacity_label.setText(f"{value}%")
+
+    def _on_export_clicked(self) -> None:
+        """Record the request and close; the dock exports after ``exec`` returns."""
+        self._export_requested = True
+        self.accept()
+
+    def _on_import_clicked(self) -> None:
+        """Record the request and close; the dock imports after ``exec`` returns."""
+        self._import_requested = True
+        self.accept()
 
 
 class AppPanelDock(QWidget):
@@ -1699,6 +1823,8 @@ class AppPanelDock(QWidget):
         underneath it (hiding the dock would also hide its owned dialog).
         Slider/radio changes apply in real time; the settings are
         persisted when the dialog closes, but only if something changed.
+        If the dialog's Export/Import button was clicked, the file picker
+        runs right after the dialog closes (outside the modal loop).
         """
         original_settings = dict(self._settings)
         dialog = _SettingsDialog(self, original_settings, self)
@@ -1727,6 +1853,110 @@ class AppPanelDock(QWidget):
 
         if self._settings != original_settings:
             self._persist()
+
+        # Backup actions run after the dialog has closed, so their file
+        # pickers open outside the modal loop (same pattern as Add app).
+        if dialog._export_requested:
+            self._export_backup()
+        elif dialog._import_requested:
+            self._import_backup()
+
+    def _export_backup(self) -> None:
+        """Write all app data (profiles, active profile, settings) to a JSON file.
+
+        The file is a full backup: every profile with its app list, which
+        profile is active, and the settings. Nothing is written unless a
+        file was picked; a failed write warns instead of crashing the dock.
+        """
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export json",
+            "app-panel-backup.json",
+            "JSON files (*.json);;All files (*.*)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        data = _build_backup(self._profiles, self._active_name, self._settings)
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+                fh.write("\n")
+                fh.flush()
+        except OSError as exc:
+            self._warn(
+                "Export failed",
+                f"The backup file couldn't be written:\n{path}\n\n{exc}",
+            )
+            return
+        _note(f"backup exported to {path}")
+
+    def _import_backup(self) -> None:
+        """Replace all profiles and settings from a JSON backup file.
+
+        The file is validated first (anything without usable profile data is
+        rejected, so an arbitrary JSON file can't wipe the panel) and the
+        replacement is confirmed. On success the dock re-anchors to the
+        imported settings (a forbidden or unknown position is normalized
+        like at startup), rebuilds the icon rows and persists to
+        ``config.json``.
+        """
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import json",
+            "",
+            "JSON files (*.json);;All files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            raw = None
+        parsed = _parse_backup(raw) if isinstance(raw, dict) else None
+        if parsed is None:
+            self._warn(
+                "Import failed",
+                "That file isn't a valid App Panel backup — expected a JSON "
+                "file exported from Settings → Export json.",
+            )
+            return
+        profiles, active_name, settings = parsed
+        if settings is None:
+            settings = dict(self._settings)
+        if not dock_position_allowed(
+            settings["dock_side"], settings["dock_device"]
+        ):
+            settings["dock_side"], settings["dock_device"] = (
+                default_dock_position()
+            )
+        n_apps = sum(len(p["entries"]) for p in profiles)
+        if not self._confirm(
+            "Import JSON",
+            f"Replace the current profiles and settings with this backup?\n\n"
+            f"{len(profiles)} profile(s), {n_apps} app(s), "
+            f"active profile '{active_name}'. This can't be undone.",
+        ):
+            return
+        # Replace in place. ``_entries`` is rebound to the new active
+        # profile's list, exactly like ``_switch_profile`` — add/remove/drag
+        # then mutate the right list in place.
+        self._profiles[:] = profiles
+        active = self._profile_by_name(active_name) or self._profiles[0]
+        self._active_name = active["name"]
+        self._entries = active["entries"]
+        self._rebuild_rows()
+        # Apply the imported settings live, before ``_settings`` adopts them,
+        # so the setters don't no-op on values that match the old settings.
+        self.set_bar_height(settings["bar_height_pct"])
+        self.set_panel_opacity(settings["panel_opacity_pct"])
+        self.set_dock_position(settings["dock_side"], settings["dock_device"])
+        self._settings.clear()
+        self._settings.update(settings)
+        self._persist()
+        _note(f"backup imported from {path}")
 
     # -- add / remove apps ------------------------------------------------------
     def _add_app(self) -> None:
