@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0; launch-cwd fix v0.2.4.1; Help modal v0.2.4.2; About modal v0.2.4.3.
+App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0 (removed v0.2.4.6); launch-cwd fix v0.2.4.1; Help modal v0.2.4.2; About modal v0.2.4.3; PID launch-tracking (titles optional for `.bat`) v0.2.4.5.
 
 ## Stack & Architecture
 
@@ -20,7 +20,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.4.4` (`__version__`). All 14 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.4.6` (`__version__`). Launch-tracking mechanism verified live (PID capture, tree walk, window lookup for a bat-spawned GUI child, dead-root → empty). All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
 
 ## Decisions & Gotchas
 
@@ -31,17 +31,17 @@ One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 - **Config durability (v0.2.1.2):** atomic save (pid-suffixed `.tmp` → `os.replace`); unreadable `config.json` is quarantined to `config.json.bak`, never overwritten; `save_config` is read-modify-write, writes only user-editable keys, best-effort.
 - **Profiles (v0.2.1.0):** `profiles` + `active_profile`; legacy flat `programs` migrates to **General**; saves mirror the active profile into `programs`. `self._entries` must stay the SAME list object as the active profile's entries — rebind (never content-copy) when switching or importing. General can't be renamed/deleted; rename collision aborts; deleting the active profile falls back to General.
 - **Menus / dialogs:** Qt context menus activate with ANY mouse button on Windows → `_ProfilesMenu` intercepts right-clicks; management menus open via `QTimer.singleShot(0, …)`. Dialogs: topmost, centered on the dock's monitor, polling frozen. Help modal (v0.2.4.2): `_HelpDialog`, `_HELP_HTML` (rich-text subset `<p>`/`<br>`/`<b>`).
-- **Layout invariant:** `self._layout` = `[stretch, rows…, stretch, warn-badge]`; row `i` at layout index `i+1`; rows insert at `count()-2` (badge last; hidden reserves no space).
-- **Missing-title badge (v0.2.4.0):** `_missing_title_entries` flags `.bat`/`.cmd` entries (exe ext., case-insensitive) with no stripped `title`; `_refresh_title_warning` toggles the `_WarnBadge` dot from `_rebuild_rows`/`_append_row`/`_set_title`/`_remove_entry` only — never polled. `_set_title` propagates the title to same-path entries in all profiles (`_propagate_title`); `_add_app` copies `title`/`match` from a same-path entry (v0.2.4.4). Tooltip reuses `_HoverTip`. Console prints must be ASCII (cp1252).
+- **Layout invariant:** `self._layout` = `[stretch, rows…, stretch]`; row `i` at layout index `i+1`; rows insert at `count()-1` (nothing pinned after the trailing stretch since the badge was removed in v0.2.4.6).
+- **Title setting:** the red **!** badge was removed in v0.2.4.6 (titles optional since launch tracking, v0.2.4.5; Help covers when a title helps). `_set_title` propagates the title to same-path entries in all profiles (`_propagate_title`); `_add_app` copies `title`/`match` from a same-path entry (v0.2.4.4). Console prints must be ASCII (cp1252).
 - **Drag reorder (v0.1.1.3):** hand-rolled on `_AppButton` (not QDrag); ≥6 px starts a drag; drag-end click swallowed; retract frozen mid-drag.
 - **Settings modal:** sliders/radios apply live via dock setters; persists on close only if changed; `load_settings` clamps/normalizes via `_settings_from_raw`. Icon tooltips are a custom `_HoverTip` — never `setToolTip` (rendered behind the topmost dock).
 - **Backup (v0.2.2.0):** Export = metadata + profiles/active/settings (`resolved` dropped). Import validates via `_parse_backup` (no named `profiles` list → reject, never defaults), confirms, replaces `_profiles[:]`, REBINDS `_entries`, applies settings live before adopting, normalizes disallowed positions, persists. File pickers run after the settings dialog closes (request flags) — no nested modal loops.
 - **Autostart (v0.2.3.0):** Settings checkbox → `win32.set_start_with_windows` (HKCU Run, value `App Panel`; `_autostart_command()` prefers venv `pythonw.exe`). Registry touched only on toggle/import; saved flag updates only on success (failure reverts + warns); import restores it. `_settings_from_raw` takes the WHOLE config dict — tests wrap flags in `{"settings": …}`.
-- **`.bat`/`.cmd` entries:** run as `cmd.exe` → `title` required for switch/active-pill; icon order same-name `.ico` → `favicon.ico` → shell icon. Add app names these after the folder (`_default_name`, UNC via `PureWindowsPath.drive`). Launch sets cwd to the target's folder (v0.2.4.1) so relative bat paths resolve.
+- **`.bat`/`.cmd` entries:** run as `cmd.exe` → can't match by name. v0.2.4.5: dock **tracks launched instances by PID** (`_launched` path→PID, runtime only; `win32.launch` returns PID; `get_process_tree`/`find_window_for_tree` from one snapshot; dead root → tracking deleted). Switch order: exe → tree → title → launch+record. `title` optional now (only needed for outside-panel launches / Windows Terminal consoles). Fire-and-forget bats lose tracking (known limitation). Icon order same-name `.ico` → `favicon.ico` → shell icon. Add app names these after the folder (`_default_name`, UNC via `PureWindowsPath.drive`). Launch sets cwd to the target's folder (v0.2.4.1) so relative bat paths resolve.
 - **Qt.Tool / painting:** dock stays out of Alt+Tab/taskbar; translucent background + per-side 12 px rounded corners via custom-painted `_Panel` (paint must reach the EXCLUSIVE edges); no DWM acrylic.
 - **Test gotcha:** hand-rolled minimal ICOs don't render in Qt — use `QImage.save(path, "ICO")`.
 
 ## Immediate Next Actions
 
-1. Restart the dock (stale): right-click → Close App Panel → `launch.bat`; verify the red **!** badge + tooltip (`omnihub.bat`), then set its title.
+1. Restart the dock (stale): right-click → Close App Panel → `launch.bat`; try a title-less `.bat` entry (or clear an existing title) to confirm launch-tracking switches + lights the pill.
 2. Optional: wider inner-edge strip; single-instance guard; tray/exit control; per-monitor DPI re-check on display changes.

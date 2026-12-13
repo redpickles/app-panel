@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.4"
+__version__ = "0.2.4.6"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -227,23 +227,6 @@ def _default_name(path: str) -> str:
         if folder:
             return folder
     return base
-
-
-def _missing_title_entries(entries: list[dict]) -> list[dict]:
-    """``entries`` that are ``.bat``/``.cmd`` launchers with no title set.
-
-    Without a title the dock can't recognize the running instance of a batch
-    launcher (it runs as ``cmd.exe``, shared with other programs), so
-    click-again relaunches instead of switching. Detection is event-driven
-    (startup, app added, profile switch) — never polled.
-    """
-    return [
-        entry
-        for entry in entries
-        if not str(entry.get("title", "")).strip()
-        and os.path.splitext(entry.get("exe", ""))[1].lower()
-        in (".bat", ".cmd")
-    ]
 
 
 def _entry_path_key(entry: dict) -> str:
@@ -789,29 +772,6 @@ class _HoverTip(QLabel):
         self.raise_()
 
 
-class _WarnBadge(QLabel):
-    """The '!' badge at the bottom of the panel.
-
-    Shown while an active-profile ``.bat``/``.cmd`` entry has no window
-    title set (see ``AppPanelDock._refresh_title_warning``). Hovering it
-    explains which apps are affected and how to set their title; the tip is
-    drawn by the dock like every other tip (``_schedule_warn_tip``), since
-    Qt tooltips would render behind the always-on-top panel.
-    """
-
-    def enterEvent(self, event) -> None:
-        dock = self.window()
-        if hasattr(dock, "_schedule_warn_tip"):
-            dock._schedule_warn_tip()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        dock = self.window()
-        if hasattr(dock, "_cancel_tip"):
-            dock._cancel_tip()
-        super().leaveEvent(event)
-
-
 class _AppButton(QToolButton):
     """Dock icon button.
 
@@ -1178,34 +1138,29 @@ app is running.</p>
 They are recognized by their process name, so launching, switching and the
 running indicator work out of the box.</p>
 
-<p><b>.bat / .cmd apps — they need a title</b><br>
-A batch file runs as cmd.exe, so the dock can't tell which window belongs to
-which app by process name. It matches them by window title instead — an
-exact, case-insensitive match.<br><br>
-Run the app, read the text in its window's title bar, then right-click the
-icon and choose <b>Set Title</b>. Or give the window a fixed name: put
-<b>title MyApp</b> as the first line of the .bat and set the same title in
-the panel.</p>
+<p><b>.bat / .cmd apps — no title needed</b><br>
+A batch file runs as cmd.exe, which the dock can't tell apart from other
+programs by name. So it remembers the instance <b>it</b> launched instead:
+while that process (or a child it started) is alive, the icon shows as running
+and click-again switches to its window. Batch apps work with no setup, like
+the Windows taskbar.</p>
 
-<p><b>Browser-based apps (ComfyUI and the like)</b><br>
-The browser window's title varies with the active tab, so it can't be matched
-reliably. Add <b>title ComfyUI</b> at the top of the .bat file and set that
-same title in the panel: the dock then matches the console window while the
-server runs, so click-again focuses it instead of relaunching.</p>
-
-<p><b>Without a title</b><br>
-A .bat/.cmd entry without a title gets a red <b>!</b> badge at the bottom of
-the panel, and clicking its icon relaunches it instead of switching to it.</p>
+<p><b>When a title still helps</b><br>
+Set one (right-click the icon, <b>Set Title</b>) when you launch the app
+outside the panel, or when its window is a console hosted by Windows
+Terminal — those aren't in the launched process tree. A stable name works
+too: put <b>title MyApp</b> as the first line of the .bat and set the same
+title in the panel.</p>
 """
 
 
 class _HelpDialog(QDialog):
     """Read-only guide shown from the context menu's Help item.
 
-    Explains launch-or-switch, why ``.bat``/``.cmd`` entries need a title and
-    how browser-based apps (ComfyUI) get a stable one. Closes with the Close
-    button or Escape; the dock shows it centered on its monitor, above the
-    topmost dock (see ``AppPanelDock._open_help``).
+    Explains launch-or-switch, how batch launchers are tracked by PID, and
+    when a window title still helps. Closes with the Close button or Escape;
+    the dock shows it centered on its monitor, above the topmost dock (see
+    ``AppPanelDock._open_help``).
     """
 
     def __init__(self, parent=None):
@@ -1269,13 +1224,18 @@ class AppPanelDock(QWidget):
         self._panel_left = self._panel_right = 0
         self._panel_top = self._panel_bottom = 0
         self._items: list[tuple[QWidget, QLabel, dict]] = []
+        # Runtime launch tracking: path key -> PID of the instance the dock
+        # started. Lets .bat/.cmd entries (which run as the shared cmd.exe) be
+        # switched to and shown as running without a window title, by matching
+        # windows owned by the launched process tree. Not persisted — it only
+        # describes instances this session launched.
+        self._launched: dict[str, int] = {}
         self._drag_entry: dict | None = None
         self._drag_button: _AppButton | None = None
         self._drag_start_ids: list[int] = []
         self._tip = _HoverTip()
         self._tip_text = ""
         self._tip_button: QWidget | None = None
-        self._warn_names: list[str] = []
         self._tip_timer = QTimer(self)
         self._tip_timer.setSingleShot(True)
         self._tip_timer.setInterval(TOOLTIP_DELAY_MS)
@@ -1324,22 +1284,9 @@ class AppPanelDock(QWidget):
         self._layout.setSpacing(6)
         # Leading + trailing stretch; rows are inserted between them
         # (``_rebuild_rows`` inserts above the last stretch, so the
-        # trailing one must exist before the first rebuild). The
-        # missing-title warning badge is pinned after the trailing stretch
-        # — the very bottom of the panel — and hidden unless an
-        # active-profile .bat/.cmd entry has no title set.
+        # trailing one must exist before the first rebuild).
         self._layout.addStretch(1)
         self._layout.addStretch(1)
-        self._warn_badge = _WarnBadge(self._panel)
-        self._warn_badge.setText("!")
-        self._warn_badge.setFixedSize(16, 16)
-        self._warn_badge.setAlignment(Qt.AlignCenter)
-        self._warn_badge.setStyleSheet(
-            "color: #ffffff; background: rgba(229, 57, 53, 230); "
-            "border-radius: 8px; font-weight: bold; font-size: 12px;"
-        )
-        self._warn_badge.hide()
-        self._layout.addWidget(self._warn_badge)
         self._rebuild_rows()
 
     def _rebuild_rows(self) -> None:
@@ -1347,9 +1294,8 @@ class AppPanelDock(QWidget):
 
         Used at startup and whenever the profile is switched or deleted:
         every row widget is dropped and rebuilt from ``self._entries``. Rows
-        are inserted above the trailing stretch and the warning badge (the
-        layout ends ``[stretch, badge]``), and the missing-title warning is
-        recomputed for the new profile.
+        are inserted above the trailing stretch, and the active state is
+        refreshed for the new profile.
         """
         for row, _pill, _entry in self._items:
             self._layout.removeWidget(row)
@@ -1357,10 +1303,9 @@ class AppPanelDock(QWidget):
         self._items = []
         for entry in self._entries:
             row, pill, _button = self._make_row(entry)
-            self._layout.insertWidget(self._layout.count() - 2, row)
+            self._layout.insertWidget(self._layout.count() - 1, row)
             self._items.append((row, pill, entry))
         self._refresh_active_state()
-        self._refresh_title_warning()
 
     def _make_row(self, entry: dict) -> tuple[QWidget, QLabel, QToolButton]:
         """Build one icon row (active-state pill + icon button) for ``entry``."""
@@ -1396,9 +1341,8 @@ class AppPanelDock(QWidget):
     def _append_row(self, entry: dict) -> None:
         """Add an icon row at the end of the list (above the trailing stretch)."""
         row, pill, _button = self._make_row(entry)
-        self._layout.insertWidget(self._layout.count() - 2, row)
+        self._layout.insertWidget(self._layout.count() - 1, row)
         self._items.append((row, pill, entry))
-        self._refresh_title_warning()
 
     # -- hover tooltip --------------------------------------------------------
     def _schedule_tip(self, entry: dict, button: _AppButton) -> None:
@@ -1429,37 +1373,6 @@ class AppPanelDock(QWidget):
         self._tip_timer.stop()
         self._tip_button = None
         self._tip.hide()
-
-    # -- missing-title warning --------------------------------------------------
-    def _refresh_title_warning(self) -> None:
-        """Show or hide the '!' badge based on the active profile's entries.
-
-        The badge appears while any ``.bat``/``.cmd`` entry has no title set.
-        Recomputed only at the moments the entry list can change: startup,
-        app added/removed, title set, and profile switches (``_rebuild_rows``)
-        — never polled.
-        """
-        self._warn_names = [e["name"] for e in _missing_title_entries(self._entries)]
-        if self._warn_names:
-            self._warn_badge.show()
-        else:
-            self._warn_badge.hide()
-            self._cancel_tip()
-
-    def _schedule_warn_tip(self) -> None:
-        """Start the hover delay for the missing-title warning tooltip."""
-        if not self._warn_names:
-            return
-        self._cancel_tip()
-        names = "\n".join(f"• {name}" for name in self._warn_names)
-        self._tip_text = (
-            f"No window title is set for:\n{names}\n\n"
-            "Run the app and write down the text in the top bar of its "
-            "window (it can't be copied). Then right-click the app's icon "
-            "in the panel and choose \"Set Title\" to type it in."
-        )
-        self._tip_button = self._warn_badge
-        self._tip_timer.start()
 
     # -- drag to reorder ------------------------------------------------------
     def _begin_drag(self, button: _AppButton, global_pos: QPoint) -> None:
@@ -1514,9 +1427,8 @@ class AppPanelDock(QWidget):
 
         The row widget (and its active-state pill) travels with the entry, so
         the pill always stays glued to the same app. The layout is
-        ``[stretch, row0..rowN, stretch, warn-badge]``; item ``i`` lives at
-        layout index ``i + 1`` (the badge sits at the very end, outside the
-        row zone).
+        ``[stretch, row0..rowN, stretch]``; item ``i`` lives at layout index
+        ``i + 1``.
         """
         idx = self._index_of(entry)
         if idx < 0 or idx == target_index:
@@ -1807,14 +1719,25 @@ class AppPanelDock(QWidget):
     def _launch_or_switch(self, entry: dict) -> None:
         candidates = [entry["resolved"], *entry["match"], entry["exe"]]
         hwnd = win32.find_window_for_exe(candidates)
+        if not hwnd:
+            # .bat launchers run as cmd.exe (shared with everything else), so
+            # process-name matching can't pick out "your" instance. If the dock
+            # started it, remember that process and switch to a window owned by
+            # it or any child it spawned — no title needed.
+            pid = self._launched.get(_entry_path_key(entry))
+            if pid is not None:
+                hwnd = win32.find_window_for_tree(pid)
         if not hwnd and entry.get("title"):
-            # .bat launchers run as cmd.exe/python.exe, so process matching can
-            # miss (or false-positive); the app's window title is precise.
+            # Fall back to the configured window title — covers apps launched
+            # outside the dock, and console windows hosted by Windows Terminal
+            # (which the launched process tree doesn't own).
             hwnd = win32.find_window_for_title(entry["title"])
         if hwnd:
             win32.restore_and_focus(hwnd)
         else:
-            win32.launch(entry["resolved"])
+            pid = win32.launch(entry["resolved"])
+            if pid is not None:
+                self._launched[_entry_path_key(entry)] = pid
         self._request_hide()
 
     def _refresh_active_state(self) -> None:
@@ -1833,6 +1756,16 @@ class AppPanelDock(QWidget):
             active = bool(names & running) or (
                 entry["title"].strip().lower() in titles
             )
+            # Instances the dock launched are tracked by PID: a .bat/.cmd that
+            # is still up (its cmd.exe or a child it spawned) counts as running
+            # even without a title. Stop tracking once the instance is gone.
+            key = _entry_path_key(entry)
+            pid = self._launched.get(key)
+            if pid is not None:
+                if win32.get_process_tree(pid):
+                    active = True
+                else:
+                    del self._launched[key]
             pill.setStyleSheet(PILL_ACTIVE if active else PILL_IDLE)
 
     # -- context menu ---------------------------------------------------------
@@ -2310,9 +2243,10 @@ class AppPanelDock(QWidget):
     def _set_title(self, entry: dict) -> None:
         """Prompt for the entry's window title and persist it.
 
-        The title lets the dock recognize the running instance of a launcher
-        (typically a ``.bat``/``.cmd``) whose process can't be matched by name,
-        so click-again switches to it instead of relaunching.
+        Titles are optional: the dock tracks instances it launches by process
+        tree. A title only helps when the app is started outside the panel, or
+        when its window is a console hosted by Windows Terminal (outside the
+        launched tree), so click-again can still find it.
 
         The prompt is raised above the topmost dock and centered on the monitor
         that holds the dock, so it is never clipped by the screen edge or hidden
@@ -2354,7 +2288,6 @@ class AppPanelDock(QWidget):
         updated = self._propagate_title(entry)
         self._persist()
         self._refresh_active_state()
-        self._refresh_title_warning()
         if updated:
             _note(f"propagated title to {updated} same-path entries")
 
@@ -2395,7 +2328,6 @@ class AppPanelDock(QWidget):
         self._entries[:] = [e for e in self._entries if e is not entry]
         self._persist()
         self._refresh_active_state()
-        self._refresh_title_warning()
 
     def _quit(self) -> None:
         app = QApplication.instance()
@@ -2422,12 +2354,6 @@ def _selftest() -> int:
     )
     for entry in entries:
         print(f"    - {entry['name']} -> {entry['resolved']}")
-    missing_titles = _missing_title_entries(entries)
-    if missing_titles:
-        print(
-            f"[WARN] no title set for: {', '.join(e['name'] for e in missing_titles)}"
-            " (right-click the icon -> Set Title)"
-        )
 
     settings = load_settings()
     print(

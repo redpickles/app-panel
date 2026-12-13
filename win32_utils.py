@@ -396,24 +396,82 @@ def restore_and_focus(hwnd) -> None:
     user32.SetForegroundWindow(h)
 
 
-def get_running_process_names() -> set[str]:
-    """Set of lowercased executable file names currently running."""
+def _iter_processes() -> list[tuple[int, int, str]]:
+    """``(pid, parent_pid, exe_name)`` for every running process, one snapshot.
+
+    ``exe_name`` is lowercased. Shared by the running-name set and the
+    process-tree helpers so parent/child data is gathered in a single pass.
+    """
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == -1:
-        return set()
-    names: set[str] = set()
+        return []
+    rows: list[tuple[int, int, str]] = []
     try:
         entry = PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
             while True:
-                names.add(entry.szExeFile.lower())
+                rows.append(
+                    (
+                        entry.th32ProcessID,
+                        entry.th32ParentProcessID,
+                        entry.szExeFile.lower(),
+                    )
+                )
                 if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
                     break
     finally:
         kernel32.CloseHandle(snapshot)
-    return names
+    return rows
+
+
+def get_running_process_names() -> set[str]:
+    """Set of lowercased executable file names currently running."""
+    return {name for _pid, _ppid, name in _iter_processes()}
+
+
+def get_process_tree(root_pid: int) -> set[int]:
+    """``root_pid`` plus every process it transitively started.
+
+    Returns an empty set when ``root_pid`` is no longer running. Parent/child
+    links come from each process's recorded parent PID (one snapshot), so a
+    batch launcher's ``cmd.exe`` and the apps it spawns are all included.
+    """
+    rows = _iter_processes()
+    pids = {pid for pid, _ppid, _name in rows}
+    if root_pid not in pids:
+        return set()
+    children: dict[int, list[int]] = {}
+    for pid, ppid, _name in rows:
+        children.setdefault(ppid, []).append(pid)
+    tree = {root_pid}
+    frontier = [root_pid]
+    while frontier:
+        nxt: list[int] = []
+        for pid in frontier:
+            for child in children.get(pid, ()):
+                if child not in tree:
+                    tree.add(child)
+                    nxt.append(child)
+        frontier = nxt
+    return tree
+
+
+def find_window_for_tree(root_pid: int) -> int | None:
+    """First visible top-level window owned by ``root_pid``'s process tree.
+
+    Lets the dock switch to the instance it launched even when the window's
+    process — a child of the batch launcher's ``cmd.exe`` — shares a name with
+    other programs, so no window title is needed.
+    """
+    tree = get_process_tree(root_pid)
+    if not tree:
+        return None
+    for hwnd, pid, _image in iter_top_windows():
+        if pid in tree:
+            return hwnd
+    return None
 
 
 def apply_dwm_styles(hwnd) -> None:
@@ -459,8 +517,13 @@ def resolve_exe(name_or_path: str) -> str:
     return path
 
 
-def launch(exe_path: str) -> bool:
-    """Start ``exe_path`` detached; returns False if it could not start.
+def launch(exe_path: str) -> int | None:
+    """Start ``exe_path`` detached; returns the child's PID, or None.
+
+    The PID lets the dock remember the instance it started and — via the
+    process tree — the windows it owns, so batch launchers can be switched to
+    without a window title. Shortcut targets return None: ``os.startfile``
+    gives no handle to track.
 
     Non-shortcut targets run with their own folder as the working
     directory — what Explorer does on double-click. Batch files commonly
@@ -471,15 +534,14 @@ def launch(exe_path: str) -> bool:
         if exe_path.lower().endswith(".lnk"):
             # CreateProcess can't follow shortcuts; ShellExecute can.
             os.startfile(exe_path)
-        else:
-            kwargs = {"close_fds": True}
-            cwd = os.path.dirname(exe_path)
-            if cwd and os.path.isdir(cwd):
-                kwargs["cwd"] = cwd
-            subprocess.Popen([exe_path], **kwargs)
-        return True
+            return None
+        kwargs = {"close_fds": True}
+        cwd = os.path.dirname(exe_path)
+        if cwd and os.path.isdir(cwd):
+            kwargs["cwd"] = cwd
+        return subprocess.Popen([exe_path], **kwargs).pid
     except OSError:
-        return False
+        return None
 
 
 # --- Windows startup (autostart) ---------------------------------------------
