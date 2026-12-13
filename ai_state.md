@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0.
+App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0; launch-cwd fix v0.2.4.1.
 
 ## Stack & Architecture
 
@@ -20,7 +20,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.4.0` (`__version__` single source). All 10 offscreen suites in `%TEMP%\opencode\` pass (counts in `docs/gotchas.md`). No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.4.1` (`__version__` single source). All 11 offscreen suites in `%TEMP%\opencode\` pass (counts in `docs/gotchas.md`). No known blockers.
 
 ## Decisions & Gotchas
 
@@ -37,12 +37,11 @@ One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 - **Settings modal:** sliders/radios apply live via dock setters; persists on close only if changed; `load_settings` clamps/normalizes via `_settings_from_raw`. Icon tooltips are a custom `_HoverTip` — never `setToolTip` (rendered behind the topmost dock).
 - **Backup (v0.2.2.0):** Export = metadata + profiles/active/settings (`resolved` dropped). Import validates via `_parse_backup` (no named `profiles` list → reject, never defaults), confirms, replaces `_profiles[:]`, REBINDS `_entries`, applies settings live before adopting, normalizes disallowed positions, persists. File pickers run after the settings dialog closes (request flags) — no nested modal loops.
 - **Autostart (v0.2.3.0):** Settings checkbox → `win32.set_start_with_windows` (HKCU Run, value `App Panel`; `_autostart_command()` prefers venv `pythonw.exe`). Registry touched only on toggle/import; saved flag updates only on success (failure reverts + warns); import restores it. `_settings_from_raw` takes the WHOLE config dict — tests wrap flags in `{"settings": …}`.
-- **`.bat`/`.cmd` entries:** run as `cmd.exe` → `title` required for switch/active-pill; icon order same-name `.ico` → `favicon.ico` → shell icon. Add app names these after the folder (`_default_name`, UNC via `PureWindowsPath.drive`).
+- **`.bat`/`.cmd` entries:** run as `cmd.exe` → `title` required for switch/active-pill; icon order same-name `.ico` → `favicon.ico` → shell icon. Add app names these after the folder (`_default_name`, UNC via `PureWindowsPath.drive`). Launch sets cwd to the target's folder (v0.2.4.1) so relative bat paths resolve.
 - **Qt.Tool / painting:** dock stays out of Alt+Tab/taskbar; translucent background + per-side 12 px rounded corners via custom-painted `_Panel` (paint must reach the EXCLUSIVE edges); no DWM acrylic.
-- **Test gotcha:** hand-rolled minimal ICOs don't render in Qt — use `QImage.save(path, "ICO")`; live-edge probes must re-pin the cursor each tick.
+- **Test gotcha:** hand-rolled minimal ICOs don't render in Qt — use `QImage.save(path, "ICO")`.
 
 ## Immediate Next Actions
 
-1. Restart the dock (running instance stale, pre-0.2.4.0): right-click → Close App Panel → `launch.bat`; verify the red **!** badge + hover tooltip (`omnihub.bat` has no title), then set its title.
+1. Restart the dock (running instance stale): right-click → Close App Panel → `launch.bat`; verify the red **!** badge + hover tooltip (`omnihub.bat` has no title), then set its title.
 2. Optional: wider inner-edge strip; single-instance guard; tray/exit control; per-monitor DPI re-check on display changes.
-3. Known limitation: `get_monitors()` cache stale after a same-bbox rearrangement until restart (details in `docs/docking.md`).

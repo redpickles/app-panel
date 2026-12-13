@@ -460,13 +460,23 @@ def resolve_exe(name_or_path: str) -> str:
 
 
 def launch(exe_path: str) -> bool:
-    """Start ``exe_path`` detached; returns False if it could not start."""
+    """Start ``exe_path`` detached; returns False if it could not start.
+
+    Non-shortcut targets run with their own folder as the working
+    directory — what Explorer does on double-click. Batch files commonly
+    use relative paths (``.\\python_embeded\\python.exe``) that only
+    resolve from that folder; inheriting the dock's cwd broke them.
+    """
     try:
         if exe_path.lower().endswith(".lnk"):
             # CreateProcess can't follow shortcuts; ShellExecute can.
             os.startfile(exe_path)
         else:
-            subprocess.Popen([exe_path], close_fds=True)
+            kwargs = {"close_fds": True}
+            cwd = os.path.dirname(exe_path)
+            if cwd and os.path.isdir(cwd):
+                kwargs["cwd"] = cwd
+            subprocess.Popen([exe_path], **kwargs)
         return True
     except OSError:
         return False

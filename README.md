@@ -112,7 +112,7 @@ A `match` entry naming the real target process also works, but be careful with g
 { "name": "My Tool", "exe": "C:\\Scripts\\mytool.bat", "match": ["mytool.exe"] }
 ```
 
-Note: launching a `.bat` from the dock may open a console window, since the dock itself runs without one.
+Note: launching a `.bat` from the dock may open a console window, since the dock itself runs without one. Batch files run with **their own folder as the working directory** (same as double-clicking in Explorer), so relative paths inside them — e.g. ComfyUI portable's `run_nvidia_gpu.bat` calling `.\python_embeded\python.exe` — resolve correctly.
 
 While a batch entry in the active profile has no `title` set, a red **!** badge is shown at the bottom of the panel; hovering it lists the affected apps and the fix (**Missing-title warning** in **Features**).
 
