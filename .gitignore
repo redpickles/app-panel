@@ -160,3 +160,7 @@ _archive/
 # Pipfile.lock
 # Gemfile.lock
 # Cargo.lock
+
+# --- App Panel runtime artifacts ---
+config.json.bak
+config.json.*.tmp

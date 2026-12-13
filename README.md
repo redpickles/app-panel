@@ -63,6 +63,8 @@ venv\Scripts\pythonw.exe main.py
 
 The device name is the monitor's Windows display device (as shown by `GetMonitorInfoW`, e.g. `\\.\DISPLAY2`). Easiest way to get it: pick the position in **Settings** and let the app write it. Older configs are migrated automatically on load: a flat `programs` list becomes the **General** profile, and legacy `dock_screen` (`"primary"`/`"secondary"`) becomes a device name. Every save also keeps writing `programs` as a mirror of the active profile, so older versions of the app can still read the file.
 
+Saving is atomic and never destroys your data: the file is rendered to a temporary copy first and swapped into place, so a crash mid-save can't leave a half-written `config.json` behind. A `config.json` that exists but can't be parsed is moved aside to `config.json.bak` instead of being silently replaced, and the app never overwrites a config file it can't read.
+
 ### Settings
 
 | Field | Default | Description |

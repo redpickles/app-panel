@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.1.1"
+__version__ = "0.2.1.2"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -113,14 +113,64 @@ DEFAULT_ENTRIES = [
 ]
 
 
-def _read_config_data(path: str = CONFIG_PATH) -> dict:
-    """Read ``config.json`` as a dict; empty dict when missing or unreadable."""
+def _note(message: str) -> None:
+    """Best-effort console note (invisible under ``pythonw``, where stdout is None)."""
+    if sys.stdout is not None:
+        print(f"App Panel: {message}")
+
+
+def _config_file_unusable(path: str) -> bool:
+    """True when ``path`` exists but can't be read as a JSON object."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return False
     except (OSError, ValueError):
+        return True
+    return not isinstance(data, dict)
+
+
+def _quarantine_corrupt_config(path: str) -> bool:
+    """Move an unusable ``config.json`` aside to ``path + ".bak"``.
+
+    Returns True when the file was moved (its contents survive in the
+    backup), False when it could not be moved (locked, read-only, or the
+    backup name is taken). Callers must not overwrite the file in that
+    case.
+    """
+    try:
+        os.replace(path, path + ".bak")
+        return True
+    except OSError:
+        return False
+
+
+def _read_config_data(path: str = CONFIG_PATH) -> dict:
+    """Read ``config.json`` as a dict; empty dict when missing or unusable.
+
+    A file that exists but can't be parsed as a JSON object (or can't be
+    opened) is moved aside to ``config.json.bak`` so its contents survive
+    instead of being silently replaced by defaults; when it can't be moved,
+    ``save_config`` refuses to overwrite it.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        return data
+    if _quarantine_corrupt_config(path):
+        _note(f"{os.path.basename(path)} could not be read; moved to config.json.bak")
+    else:
+        _note(
+            f"{os.path.basename(path)} could not be read and could not be moved "
+            "aside; changes will not be saved to it"
+        )
+    return {}
 
 
 def _normalize_entry(item) -> dict | None:
@@ -407,9 +457,16 @@ def save_config(
     derived ``resolved`` path is dropped) so the file stays clean and
     re-loadable. Keys not managed here (including ``settings`` when not
     passed) are preserved from the existing file. Saving is best-effort: a
-    failure here never crashes the dock, it just isn't persisted.
+    failure here never crashes the dock, it just isn't persisted. The write
+    is atomic — a per-process temp file is rendered first and then swapped
+    into place with ``os.replace`` — and an existing file that can't be read
+    as a JSON object is never overwritten.
     """
     data = _read_config_data(path)
+    if not data and _config_file_unusable(path):
+        # The file exists but can't be read (and couldn't be quarantined on
+        # read) — never overwrite it; its data must survive.
+        return
 
     def _clean(entries: list[dict]) -> list[dict]:
         out = []
@@ -432,12 +489,21 @@ def save_config(
     data["programs"] = _clean(active["entries"]) if active else []
     if settings is not None:
         data["settings"] = settings
+    # Atomic write: render to a per-process temp file first, then swap it
+    # into place. A crash mid-write can never leave a half-written file.
+    tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
             fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _get_slide(self) -> float:
