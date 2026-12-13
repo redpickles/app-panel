@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.1"
+__version__ = "0.2.4.3"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -1156,6 +1156,67 @@ class _SettingsDialog(QDialog):
         self.accept()
 
 
+#: The Help dialog's guide. QLabel rich text supports only a small HTML
+#: subset, so keep it to <p>, <br> and <b> (plain ASCII).
+_HELP_HTML = """
+<p><b>How the dock works</b><br>
+Click an icon to launch an app; click it again to switch to its window when
+it's already open. The small accent pill next to an icon lights up while the
+app is running.</p>
+
+<p><b>.exe apps — nothing to set up</b><br>
+They are recognized by their process name, so launching, switching and the
+running indicator work out of the box.</p>
+
+<p><b>.bat / .cmd apps — they need a title</b><br>
+A batch file runs as cmd.exe, so the dock can't tell which window belongs to
+which app by process name. It matches them by window title instead — an
+exact, case-insensitive match.<br><br>
+Run the app, read the text in its window's title bar, then right-click the
+icon and choose <b>Set Title</b>. Or give the window a fixed name: put
+<b>title MyApp</b> as the first line of the .bat and set the same title in
+the panel.</p>
+
+<p><b>Browser-based apps (ComfyUI and the like)</b><br>
+The browser window's title varies with the active tab, so it can't be matched
+reliably. Add <b>title ComfyUI</b> at the top of the .bat file and set that
+same title in the panel: the dock then matches the console window while the
+server runs, so click-again focuses it instead of relaunching.</p>
+
+<p><b>Without a title</b><br>
+A .bat/.cmd entry without a title gets a red <b>!</b> badge at the bottom of
+the panel, and clicking its icon relaunches it instead of switching to it.</p>
+"""
+
+
+class _HelpDialog(QDialog):
+    """Read-only guide shown from the context menu's Help item.
+
+    Explains launch-or-switch, why ``.bat``/``.cmd`` entries need a title and
+    how browser-based apps (ComfyUI) get a stable one. Closes with the Close
+    button or Escape; the dock shows it centered on its monitor, above the
+    topmost dock (see ``AppPanelDock._open_help``).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Help")
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        text = QLabel(_HELP_HTML)
+        text.setTextFormat(Qt.RichText)
+        text.setWordWrap(True)
+        layout.addWidget(text)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
 class AppPanelDock(QWidget):
     """The auto-hiding dock window itself."""
 
@@ -1799,6 +1860,8 @@ class AppPanelDock(QWidget):
         menu.addAction("Add app").triggered.connect(self._add_app)
         menu.addMenu(self._build_profiles_menu())
         menu.addAction("Settings").triggered.connect(self._open_settings)
+        menu.addAction("Help").triggered.connect(self._open_help)
+        menu.addAction("About").triggered.connect(self._open_about)
         menu.addSeparator()
         menu.addAction("Close App Panel").triggered.connect(self._quit)
         return menu
@@ -2054,6 +2117,24 @@ class AppPanelDock(QWidget):
             self._export_backup()
         elif dialog._import_requested:
             self._import_backup()
+
+    def _open_help(self) -> None:
+        """Open the Help modal: a short guide to titles and launch-or-switch."""
+        dialog = _HelpDialog(self)
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self._exec_centered_dialog(dialog)
+
+    def _open_about(self) -> None:
+        """Open the About modal: the app's title and current version.
+
+        The version comes from ``__version__`` — the single source of truth.
+        """
+        box = QMessageBox(self)
+        box.setWindowTitle("About")
+        box.setText(f"App Panel\nVersion {__version__}")
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self._exec_centered_dialog(box)
 
     def _export_backup(self) -> None:
         """Write all app data (profiles, active profile, settings) to a JSON file.
