@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.12"
+__version__ = "0.2.4.13"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(_SCRIPT_DIR, "config.json")
@@ -1918,12 +1918,18 @@ class AppPanelDock(QWidget):
     def _manage_profile(self, name: str, pos) -> None:
         """Per-profile actions: Rename / Duplicate / Delete.
 
-        The open context-menu chain is dismissed first, so only this menu
-        remains. Runs from the event loop (see ``_ProfilesMenu``).
+        The open context-menu chain stays visible underneath the manage
+        menu (the profile list must not vanish when a profile is managed).
+        Whichever menu hides first hides the other — ``aboutToHide`` links,
+        not the private ``aboutToClose`` slot — so picking an action,
+        pressing Escape, or clicking outside ends the whole interaction at
+        once. Runs from the event loop (see ``_ProfilesMenu``).
         """
         menu = self._build_profile_menu(name)
-        if self._open_menu is not None:
-            self._open_menu.close()
+        chain = self._open_menu
+        if chain is not None:
+            menu.aboutToHide.connect(chain.close)
+            chain.aboutToHide.connect(menu.close)
         menu.exec(pos)
 
     def _build_profile_menu(self, name: str) -> QMenu:
