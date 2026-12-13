@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.3"
+__version__ = "0.2.4.4"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -244,6 +244,16 @@ def _missing_title_entries(entries: list[dict]) -> list[dict]:
         and os.path.splitext(entry.get("exe", ""))[1].lower()
         in (".bat", ".cmd")
     ]
+
+
+def _entry_path_key(entry: dict) -> str:
+    """Normalized key identifying the program an entry launches.
+
+    The resolved path when present, else the configured ``exe``, case-
+    normalized. Shared by title propagation and duplicate-add detection, so
+    both agree on what "the same app" means.
+    """
+    return os.path.normcase(entry.get("resolved") or entry.get("exe", ""))
 
 
 def load_profiles(path: str = CONFIG_PATH) -> tuple[list[dict], str]:
@@ -2251,6 +2261,11 @@ class AppPanelDock(QWidget):
         ``.bat``/``.cmd`` launchers (often generically named, like
         ``launch.bat``), which get their containing folder's name instead —
         see :func:`_default_name`.
+
+        When the same program is already listed in any profile (matched by
+        :func:`_entry_path_key`, the same rule :meth:`_propagate_title`
+        uses), the existing entry's ``title`` and ``match`` are copied over,
+        so a duplicate launcher doesn't need its title set again.
         """
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -2268,10 +2283,29 @@ class AppPanelDock(QWidget):
             "title": "",
             "match": [],
         }
+        existing = self._find_same_path_entry(entry)
+        if existing is not None:
+            entry["title"] = existing.get("title", "")
+            entry["match"] = list(existing.get("match", []))
         self._entries.append(entry)
         self._persist()
         self._append_row(entry)
         self._refresh_active_state()
+
+    def _find_same_path_entry(self, entry: dict) -> dict | None:
+        """The first entry in any profile launching the same program as ``entry``.
+
+        Matched by :func:`_entry_path_key` (resolved path, falling back to
+        ``exe``, case-normalized); None when nothing matches.
+        """
+        key = _entry_path_key(entry)
+        if not key:
+            return None
+        for profile in self._profiles:
+            for other in profile["entries"]:
+                if _entry_path_key(other) == key:
+                    return other
+        return None
 
     def _set_title(self, entry: dict) -> None:
         """Prompt for the entry's window title and persist it.
@@ -2328,13 +2362,13 @@ class AppPanelDock(QWidget):
         """Give ``entry``'s title to every entry pointing at the same path.
 
         The same program listed in several profiles is the same window, so
-        one title fits all of them: entries with an identical path (matched
-        case-insensitively, via the resolved path, falling back to ``exe``)
-        get their title replaced — in every profile, including the active
-        one. Entries are mutated in place; the caller's persist writes them
-        to ``config.json``. Returns how many entries were updated.
+        one title fits all of them: entries whose path key
+        (:func:`_entry_path_key`) matches get their title replaced — in every
+        profile, including the active one. Entries are mutated in place; the
+        caller's persist writes them to ``config.json``. Returns how many
+        entries were updated.
         """
-        key = os.path.normcase(entry.get("resolved") or entry.get("exe", ""))
+        key = _entry_path_key(entry)
         if not key:
             return 0
         title = entry.get("title", "")
@@ -2343,7 +2377,7 @@ class AppPanelDock(QWidget):
             for other in profile["entries"]:
                 if other is entry:
                     continue
-                other_key = os.path.normcase(other.get("resolved") or other.get("exe", ""))
+                other_key = _entry_path_key(other)
                 if other_key == key and other.get("title", "") != title:
                     other["title"] = title
                     updated += 1

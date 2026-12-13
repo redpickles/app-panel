@@ -20,19 +20,19 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.4.3` (`__version__` single source). All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.4.4` (`__version__`). All 14 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
 
 ## Decisions & Gotchas
 
 One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 
-- **DPI / monitors:** Win32 coords are physical px (DPI via `CreateDCW("DISPLAY", …)` DC, not `QScreen.name()`). `get_monitors()` grid-samples the virtual screen (NULL handles here); cache keyed by the virtual-screen bbox → stale after a same-bbox rearrangement until restart.
+- **DPI / monitors:** Win32 coords are physical px (DPI via `CreateDCW("DISPLAY", …)` DC, not `QScreen.name()`). `get_monitors()` grid-samples the virtual screen (NULL handles here); cache keyed by the virtual-screen bbox → stale after same-bbox rearrangement until restart.
 - **Docking position (v0.2.0.0, device-based):** `dock_side` + `dock_device`; legacy `dock_screen` migrated on load; seam lockout, startup normalization, live re-anchoring, dynamic Settings radios. Details: `docs/docking.md`.
 - **Config durability (v0.2.1.2):** atomic save (pid-suffixed `.tmp` → `os.replace`); unreadable `config.json` is quarantined to `config.json.bak`, never overwritten; `save_config` is read-modify-write, writes only user-editable keys, best-effort.
 - **Profiles (v0.2.1.0):** `profiles` + `active_profile`; legacy flat `programs` migrates to **General**; saves mirror the active profile into `programs`. `self._entries` must stay the SAME list object as the active profile's entries — rebind (never content-copy) when switching or importing. General can't be renamed/deleted; rename collision aborts; deleting the active profile falls back to General.
-- **Menus / dialogs:** Qt context menus activate with ANY mouse button on Windows → `_ProfilesMenu` intercepts right-clicks; management menus open via `QTimer.singleShot(0, …)`. Dialogs: topmost, centered on the dock's monitor, polling frozen. Help modal (v0.2.4.2): `_HelpDialog` shows `_HELP_HTML` (rich-text subset `<p>`/`<br>`/`<b>`).
+- **Menus / dialogs:** Qt context menus activate with ANY mouse button on Windows → `_ProfilesMenu` intercepts right-clicks; management menus open via `QTimer.singleShot(0, …)`. Dialogs: topmost, centered on the dock's monitor, polling frozen. Help modal (v0.2.4.2): `_HelpDialog`, `_HELP_HTML` (rich-text subset `<p>`/`<br>`/`<b>`).
 - **Layout invariant:** `self._layout` = `[stretch, rows…, stretch, warn-badge]`; row `i` at layout index `i+1`; rows insert at `count()-2` (badge last; hidden reserves no space).
-- **Missing-title badge (v0.2.4.0):** `_missing_title_entries` flags `.bat`/`.cmd` entries (exe ext., case-insensitive) with no stripped `title`; `_refresh_title_warning` toggles the `_WarnBadge` dot from `_rebuild_rows`/`_append_row`/`_set_title`/`_remove_entry` only — never polled. `_set_title` propagates the title to same-path entries in all profiles (`_propagate_title`). Tooltip reuses `_HoverTip`. Console prints must be ASCII (cp1252).
+- **Missing-title badge (v0.2.4.0):** `_missing_title_entries` flags `.bat`/`.cmd` entries (exe ext., case-insensitive) with no stripped `title`; `_refresh_title_warning` toggles the `_WarnBadge` dot from `_rebuild_rows`/`_append_row`/`_set_title`/`_remove_entry` only — never polled. `_set_title` propagates the title to same-path entries in all profiles (`_propagate_title`); `_add_app` copies `title`/`match` from a same-path entry (v0.2.4.4). Tooltip reuses `_HoverTip`. Console prints must be ASCII (cp1252).
 - **Drag reorder (v0.1.1.3):** hand-rolled on `_AppButton` (not QDrag); ≥6 px starts a drag; drag-end click swallowed; retract frozen mid-drag.
 - **Settings modal:** sliders/radios apply live via dock setters; persists on close only if changed; `load_settings` clamps/normalizes via `_settings_from_raw`. Icon tooltips are a custom `_HoverTip` — never `setToolTip` (rendered behind the topmost dock).
 - **Backup (v0.2.2.0):** Export = metadata + profiles/active/settings (`resolved` dropped). Import validates via `_parse_backup` (no named `profiles` list → reject, never defaults), confirms, replaces `_profiles[:]`, REBINDS `_entries`, applies settings live before adopting, normalizes disallowed positions, persists. File pickers run after the settings dialog closes (request flags) — no nested modal loops.
@@ -43,5 +43,5 @@ One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 
 ## Immediate Next Actions
 
-1. Restart the dock (stale): right-click → Close App Panel → `launch.bat`; verify the red **!** badge + tooltip (`omnihub.bat` has no title), then set its title.
+1. Restart the dock (stale): right-click → Close App Panel → `launch.bat`; verify the red **!** badge + tooltip (`omnihub.bat`), then set its title.
 2. Optional: wider inner-edge strip; single-instance guard; tray/exit control; per-monitor DPI re-check on display changes.
