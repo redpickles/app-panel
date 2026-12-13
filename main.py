@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.2.0"
+__version__ = "0.2.0.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -65,18 +65,10 @@ MIN_BAR_HEIGHT_PCT = 25        # slider minimum: dock height as % of monitor hei
 DEFAULT_BAR_HEIGHT_PCT = 50    # default dock height (% of monitor height)
 MAX_BAR_HEIGHT_PCT = 90        # slider maximum: dock height as % of monitor height
 DOCK_SIDES = ("left", "right")           # which edge of the screen the dock hugs
-DOCK_SCREENS = ("primary", "secondary")  # which monitor the dock attaches to
 DEFAULT_DOCK_SIDE = "right"
-DEFAULT_DOCK_SCREEN = "secondary"        # = old rightmost-monitor behavior when
-                                         # the secondary screen sits on the right
-#: Docking positions offered in Settings: ``(side, screen, label)``. Only
-#: outer-edge positions (flush edge on the desktop boundary) are selectable.
-DOCK_POSITIONS = (
-    ("left", "primary", "Left edge of Primary"),
-    ("right", "primary", "Right edge of Primary"),
-    ("left", "secondary", "Left edge of Secondary"),
-    ("right", "secondary", "Right edge of Secondary"),
-)
+#: Legacy ``dock_screen`` values, still migrated to device names on load.
+LEGACY_DOCK_SCREENS = ("primary", "secondary")
+LEGACY_DEFAULT_SCREEN = "secondary"      # old default: right edge of the rightmost monitor
 ICON_SIZE = 32                 # icon size in logical px
 CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
@@ -149,8 +141,11 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     """Load user settings from ``config.json``, normalized to valid values.
 
     Unknown or malformed values fall back to the defaults; ``bar_height_pct``
-    is clamped to the slider's allowed range and the docking choices are
-    restricted to their known options.
+    is clamped to the slider's allowed range. The dock position is
+    ``dock_side`` + ``dock_device`` (a monitor device name like
+    ``\\\\.\\DISPLAY2``); the legacy ``dock_screen`` key ("primary"/"secondary")
+    is migrated to a device name on load. An unresolvable device stays empty
+    here — the dock re-anchors it to a valid position at startup.
     """
     raw = _read_config_data(path).get("settings")
     if not isinstance(raw, dict):
@@ -164,31 +159,36 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
     side = str(raw.get("dock_side", DEFAULT_DOCK_SIDE)).strip().lower()
     if side not in DOCK_SIDES:
         side = DEFAULT_DOCK_SIDE
-    screen = str(raw.get("dock_screen", DEFAULT_DOCK_SCREEN)).strip().lower()
-    if screen not in DOCK_SCREENS:
-        screen = DEFAULT_DOCK_SCREEN
+
+    device = str(raw.get("dock_device", "")).strip()
+    if not device:
+        # Legacy config: resolve the old primary/secondary choice to a device.
+        screen = str(raw.get("dock_screen", LEGACY_DEFAULT_SCREEN)).strip().lower()
+        if screen not in LEGACY_DOCK_SCREENS:
+            screen = LEGACY_DEFAULT_SCREEN
+        if screen == "primary":
+            monitor = win32.get_primary_monitor()
+        else:
+            monitor = win32.get_secondary_monitor() or win32.get_primary_monitor()
+        device = monitor["device"] if monitor is not None else ""
 
     return {
         "bar_height_pct": pct,
         "dock_side": side,
-        "dock_screen": screen,
+        "dock_device": device,
     }
 
 
-def resolve_monitor(screen: str) -> dict | None:
-    """The monitor a dock position attaches to.
-
-    ``secondary`` falls back to the primary monitor when only one
-    monitor is connected.
-    """
-    if screen == "primary":
-        return win32.get_primary_monitor()
-    monitor = win32.get_secondary_monitor()
-    return monitor if monitor is not None else win32.get_primary_monitor()
+def find_monitor(device: str) -> dict | None:
+    """The connected monitor with this device name, or None if not connected."""
+    for monitor in win32.get_monitors():
+        if monitor["device"] == device:
+            return monitor
+    return None
 
 
-def dock_position_allowed(side: str, screen: str) -> bool:
-    """Whether a dock position is allowed.
+def dock_position_allowed(side: str, device: str) -> bool:
+    """Whether a dock position (edge + monitor device) is allowed.
 
     Only **outer-edge** positions are allowed: the dock's flush edge must
     sit on the virtual desktop's outer boundary (``left`` for a left dock,
@@ -197,21 +197,127 @@ def dock_position_allowed(side: str, screen: str) -> bool:
     always triggers. At an inner seam the cursor can cross onto the neighbor
     screen, so any finite trigger zone costs pixel precision; those
     positions are disallowed. The check is geometry-based (virtual-desktop
-    boundary), not label-based, so it stays correct if the monitor
-    arrangement changes. Fails open (allowed) when monitors or
-    virtual-screen metrics can't be resolved, so a transient detection
-    failure never locks the dock out of its current spot.
+    boundary), not label-based, so it stays correct for any number of
+    monitors and any arrangement. A device that is no longer connected is
+    not allowed (the dock re-anchors to a valid position). Fails open
+    (allowed) when monitors or virtual-screen metrics can't be resolved,
+    so a transient detection failure never locks the dock out.
     """
-    monitor = resolve_monitor(screen)
-    if monitor is None:
+    monitors = win32.get_monitors()
+    if not monitors:
         return True
     vs = win32.get_virtual_screen()
     if vs is None:
         return True
+    monitor = find_monitor(device)
+    if monitor is None:
+        return False  # saved screen is no longer connected — re-anchor needed
     vx, _vy, vw, _vh = vs
     if side == "left":
         return monitor["left"] <= vx
     return monitor["right"] >= vx + vw
+
+
+def default_dock_position() -> tuple[str, str]:
+    """A valid outer-edge dock position ``(side, device)``.
+
+    Preference: the right edge of a monitor sitting on the desktop's right
+    boundary (the primary preferred among those), then the left edge of a
+    monitor on the left boundary — the classic rightmost-edge dock on a
+    typical horizontal layout. Falls back to the default side when nothing
+    resolves.
+    """
+    monitors = win32.get_monitors()
+    if not monitors:
+        return (DEFAULT_DOCK_SIDE, "")
+    primary = win32.get_primary_monitor()
+    fallback = primary["device"] if primary is not None else monitors[0]["device"]
+    vs = win32.get_virtual_screen()
+    if vs is None:
+        return (DEFAULT_DOCK_SIDE, fallback)
+    vx, _vy, vw, _vh = vs
+    for side in ("right", "left"):
+        candidates = [
+            m for m in monitors
+            if (m["left"] <= vx if side == "left" else m["right"] >= vx + vw)
+        ]
+        if candidates:
+            preferred = next(
+                (
+                    m for m in candidates
+                    if primary is not None and m["device"] == primary["device"]
+                ),
+                candidates[0],
+            )
+            return (side, preferred["device"])
+    return (DEFAULT_DOCK_SIDE, fallback)
+
+
+def _relation_label(monitor: dict, primary: dict | None) -> str:
+    """How a non-primary monitor sits relative to the primary (geometry-based)."""
+    if primary is None:
+        return "Screen"
+    px = (primary["left"] + primary["right"]) / 2.0
+    py = (primary["top"] + primary["bottom"]) / 2.0
+    mx = (monitor["left"] + monitor["right"]) / 2.0
+    my = (monitor["top"] + monitor["bottom"]) / 2.0
+    dx, dy = mx - px, my - py
+    if abs(dx) >= abs(dy):
+        return "Left of primary" if dx < 0 else "Right of primary"
+    return "Above primary" if dy < 0 else "Below primary"
+
+
+def monitor_label(monitor: dict, primary: dict | None, monitors: list[dict]) -> str:
+    """Human-readable label for a monitor, derived from geometry.
+
+    The primary is "Primary"; other monitors are described relative to it
+    ("Left of primary", "Right of primary", "Above primary", "Below
+    primary"). When several monitors share a description, the Windows
+    display number is appended ("Left of primary (2)") to disambiguate —
+    the same numbers Windows shows in its display settings.
+    """
+    if primary is not None and monitor["device"] == primary["device"]:
+        return "Primary"
+    base = _relation_label(monitor, primary)
+    duplicates = [
+        m for m in monitors
+        if primary is None or m["device"] != primary["device"]
+    ]
+    if sum(1 for m in duplicates if _relation_label(m, primary) == base) > 1:
+        tail = monitor["device"].rsplit("DISPLAY", 1)[-1]
+        if tail.isdigit():
+            return f"{base} ({tail})"
+    return base
+
+
+def dock_options() -> list[tuple[str, str, str, bool]]:
+    """Dock positions offered in Settings: ``(side, device, label, allowed)``.
+
+    One entry per connected monitor × edge, monitors listed left-to-right,
+    top-to-bottom. Seam positions (flush edge facing another screen) are
+    included with ``allowed=False`` — the dialog grays them out with an
+    explanation instead of hiding them, so the restriction is visible.
+    """
+    monitors = win32.get_monitors()
+    if not monitors:
+        return []
+    primary = win32.get_primary_monitor()
+    vs = win32.get_virtual_screen()
+    ordered = sorted(monitors, key=lambda m: (m["left"], m["top"]))
+    options = []
+    for monitor in ordered:
+        label = monitor_label(monitor, primary, monitors)
+        for side in DOCK_SIDES:
+            if vs is None:
+                allowed = True
+            elif side == "left":
+                allowed = monitor["left"] <= vs[0]
+            else:
+                allowed = monitor["right"] >= vs[0] + vs[2]
+            options.append(
+                (side, monitor["device"], f"{side.capitalize()} edge — {label}", allowed)
+            )
+    return options
 
 
 def save_config(
@@ -499,33 +605,33 @@ class _SettingsDialog(QDialog):
         pos_title.setStyleSheet("font-weight: bold;")
         layout.addWidget(pos_title)
 
-        # One radio per (edge, screen) combination. Only outer-edge positions
-        # are selectable: a position whose flush edge faces the other screen
-        # (an inner seam) can't be triggered without pixel-precise aiming, so
-        # it is grayed out with an explanation.
+        # One radio per (edge, monitor) combination across every connected
+        # screen. Only outer-edge positions are selectable: a position whose
+        # flush edge faces another screen (an inner seam) can't be triggered
+        # without pixel-precise aiming, so it is grayed out with an
+        # explanation. Works for any number of monitors and arrangement.
         self._dock_buttons: dict[tuple[str, str], QRadioButton] = {}
         self._dock_group = QButtonGroup(self)
-        current = (settings["dock_side"], settings["dock_screen"])
-        for side, screen, label in DOCK_POSITIONS:
+        current = (settings["dock_side"], settings["dock_device"])
+        for side, device, label, allowed in dock_options():
             btn = QRadioButton(label)
             self._dock_group.addButton(btn)
-            allowed = dock_position_allowed(side, screen)
             btn.setEnabled(allowed)
             if not allowed:
                 btn.setToolTip(
-                    "Not available — this edge faces the other screen, so the "
+                    "Not available — this edge faces another screen, so the "
                     "auto-hide trigger can't be reached without pixel-precise "
                     "aiming."
                 )
-            if (side, screen) == current:
+            if (side, device) == current:
                 btn.setChecked(True)
-            self._dock_buttons[(side, screen)] = btn
+            self._dock_buttons[(side, device)] = btn
             layout.addWidget(btn)
 
         if not all(btn.isEnabled() for btn in self._dock_buttons.values()):
             note = QLabel(
                 "Grayed-out positions aren't available: the dock's edge would "
-                "face the other screen, where the auto-hide hotzone can't be "
+                "face another screen, where the auto-hide hotzone can't be "
                 "reached without pixel-precise aiming."
             )
             note.setWordWrap(True)
@@ -546,9 +652,9 @@ class _SettingsDialog(QDialog):
         self._dock.set_bar_height(value)
 
     def _on_dock_choice(self, _checked: bool) -> None:
-        for (side, screen), btn in self._dock_buttons.items():
+        for (side, device), btn in self._dock_buttons.items():
             if btn.isChecked():
-                self._dock.set_dock_position(side, screen)
+                self._dock.set_dock_position(side, device)
                 break
 
     def _update_label(self, value: int) -> None:
@@ -566,13 +672,14 @@ class AppPanelDock(QWidget):
         super().__init__()
         self._entries = entries
         self._settings = load_settings()
-        # Restrict to an allowed outer-edge dock position: a saved inner-seam
-        # position is normalized so the dock never boots into a forbidden spot.
+        # Restrict to an allowed outer-edge dock position: a saved seam
+        # position or a screen that is no longer connected is normalized,
+        # so the dock never boots into a forbidden spot.
         if not dock_position_allowed(
-            self._settings["dock_side"], self._settings["dock_screen"]
+            self._settings["dock_side"], self._settings["dock_device"]
         ):
-            self._settings["dock_side"], self._settings["dock_screen"] = (
-                self._default_dock_position()
+            self._settings["dock_side"], self._settings["dock_device"] = (
+                default_dock_position()
             )
             self._persist()
         self._slide = 0.0
@@ -804,19 +911,38 @@ class AppPanelDock(QWidget):
             return QIcon()
 
     # -- geometry -----------------------------------------------------------
-    def _resolve_monitor(self, screen: str | None = None) -> dict | None:
-        """The monitor the dock attaches to, per the ``dock_screen`` setting."""
-        if screen is None:
-            screen = self._settings["dock_screen"]
-        return resolve_monitor(screen)
+    def _resolve_monitor(self, device: str | None = None) -> dict | None:
+        """The monitor the dock attaches to, per the ``dock_device`` setting.
 
-    def _default_dock_position(self) -> tuple[str, str]:
-        """A valid outer-edge dock position, preferring the classic right dock."""
-        for side in ("right", "left"):
-            for screen in DOCK_SCREENS:
-                if dock_position_allowed(side, screen):
-                    return (side, screen)
-        return (DEFAULT_DOCK_SIDE, DEFAULT_DOCK_SCREEN)
+        None when that screen is no longer connected — ``_poll`` re-anchors
+        the dock to a valid position in that case.
+        """
+        if device is None:
+            device = self._settings["dock_device"]
+        return find_monitor(device)
+
+    def _reanchor(self) -> None:
+        """Move the dock to a valid position when the current one is gone.
+
+        Triggers when the docked screen disappeared (unplugged / display
+        arrangement changed) or its flush edge became an inner seam. Does
+        nothing when no better position exists, so a transient detection
+        failure never strands the dock.
+        """
+        side, device = default_dock_position()
+        if not device or not dock_position_allowed(side, device):
+            return
+        if (
+            side == self._settings["dock_side"]
+            and device == self._settings["dock_device"]
+        ):
+            return  # already valid
+        self._settings["dock_side"] = side
+        self._settings["dock_device"] = device
+        self._panel.side = side
+        self._panel.update()
+        self._persist()
+        self._apply_geometry()
 
     def _update_geometry(self, monitor: dict) -> None:
         """Recompute the dock rectangle from live monitor metrics."""
@@ -876,31 +1002,38 @@ class AppPanelDock(QWidget):
         self._settings["bar_height_pct"] = pct
         self._apply_geometry()
 
-    def set_dock_position(self, side: str, screen: str) -> None:
+    def set_dock_position(self, side: str, device: str) -> None:
         """Apply a new dock side/screen live (settings dialog radios).
 
         The dock re-hugs the chosen edge of the chosen monitor at once:
         the panel's rounded corners flip to the opposite side and the
         window is repositioned (hotzone and tooltip follow automatically
-        on the next poll / hover).
+        on the next poll / hover). Seam positions and screens that are no
+        longer connected are rejected (no-op).
         """
         side = side if side in DOCK_SIDES else DEFAULT_DOCK_SIDE
-        screen = screen if screen in DOCK_SCREENS else DEFAULT_DOCK_SCREEN
         if (
             side == self._settings["dock_side"]
-            and screen == self._settings["dock_screen"]
+            and device == self._settings["dock_device"]
         ):
             return
-        if not dock_position_allowed(side, screen):
-            return  # inner-seam position — not allowed; keep the current dock
+        if not dock_position_allowed(side, device):
+            return  # seam position / screen gone — keep the current dock
         self._settings["dock_side"] = side
-        self._settings["dock_screen"] = screen
+        self._settings["dock_device"] = device
         self._panel.side = side
         self._panel.update()
         self._apply_geometry()
 
     # -- polling state machine ----------------------------------------------
     def _poll(self) -> None:
+        if not dock_position_allowed(
+            self._settings["dock_side"], self._settings["dock_device"]
+        ):
+            # The docked screen vanished, or its flush edge became an inner
+            # seam after a display-arrangement change: re-anchor live.
+            self._reanchor()
+            return
         monitor = self._resolve_monitor()
         if monitor is None:
             return
@@ -1195,15 +1328,16 @@ def _selftest() -> int:
     print(
         f"[PASS] settings: bar height {settings['bar_height_pct']}% "
         f"(range {MIN_BAR_HEIGHT_PCT}-{MAX_BAR_HEIGHT_PCT}%), "
-        f"dock at {settings['dock_side']} edge of {settings['dock_screen']} screen"
+        f"dock at {settings['dock_side']} edge of {settings['dock_device']}"
     )
 
     monitors = win32.get_monitors()
     print(f"[{'PASS' if monitors else 'FAIL'}] monitors: {len(monitors)}")
+    primary = win32.get_primary_monitor()
     for monitor in monitors:
-        role = "primary" if monitor["primary"] else "secondary"
+        label = monitor_label(monitor, primary, monitors)
         print(
-            f"    - {role}: {monitor['device']} "
+            f"    - {label}: {monitor['device']} "
             f"({monitor['right'] - monitor['left']}x{monitor['bottom'] - monitor['top']})"
         )
     ok = ok and bool(monitors)
@@ -1212,19 +1346,18 @@ def _selftest() -> int:
     print(f"[{'PASS' if vs else 'FAIL'}] virtual screen: {vs}")
     ok = ok and vs is not None
 
-    # Docking positions: only outer-edge positions are selectable; seam
-    # positions (flush edge facing the other screen) are locked out.
-    for side, screen, label in DOCK_POSITIONS:
-        allowed = dock_position_allowed(side, screen)
+    # Docking positions: one option per connected screen × edge; only
+    # outer-edge positions are selectable (seams are locked out).
+    for side, device, label, allowed in dock_options():
         tag = "allowed" if allowed else "seam (not allowed)"
-        print(f"[INFO] position '{label}': {tag}")
+        print(f"[INFO] position '{label}' ({device}): {tag}")
     saved_allowed = dock_position_allowed(
-        settings["dock_side"], settings["dock_screen"]
+        settings["dock_side"], settings["dock_device"]
     )
     print(
         f"[{'PASS' if saved_allowed else 'WARN'}] saved position "
-        f"({settings['dock_side']}/{settings['dock_screen']}) is "
-        + ("allowed" if saved_allowed else "a seam position — normalized at startup")
+        f"({settings['dock_side']}/{settings['dock_device']}) is "
+        + ("allowed" if saved_allowed else "not allowed — normalized at startup")
     )
 
     x, y = win32.get_cursor_pos()

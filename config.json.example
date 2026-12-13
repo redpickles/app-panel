@@ -27,6 +27,6 @@
   "settings": {
     "bar_height_pct": 50,
     "dock_side": "right",
-    "dock_screen": "secondary"
+    "dock_device": "\\\\.\\DISPLAY2"
   }
 }
