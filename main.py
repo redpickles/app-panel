@@ -19,6 +19,7 @@ import os
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import PureWindowsPath
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -26,6 +27,7 @@ from PySide6.QtCore import (
     QFileInfo,
     QPoint,
     Property,
+    QRect,
     QSize,
     QTimer,
     QPropertyAnimation,
@@ -57,7 +59,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.3.0"
+__version__ = "0.2.4.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -83,6 +85,7 @@ CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
 ACTIVE_POLL_MS = 1500          # "is this app running?" refresh interval
 TOOLTIP_DELAY_MS = 400         # hover time before an icon tooltip appears
+TIP_MAX_WIDTH_PX = 260         # tooltip text wraps beyond this width
 
 PILL_ACTIVE = "background-color: #4cc2ff; border-radius: 2px;"
 PILL_IDLE = "background: transparent;"
@@ -190,6 +193,57 @@ def _normalize_entry(item) -> dict | None:
         "title": str(item.get("title", "")).strip(),
         "match": [str(m) for m in item.get("match", []) if m],
     }
+
+
+def _sanitize_name(text: str) -> str:
+    """Make ``text`` safe to use as an entry display name.
+
+    Drops control characters (C0 range and DEL) and collapses whitespace
+    runs into single spaces. Folder names on Windows can't contain most
+    punctuation anyway, so this only guards against odd characters.
+    """
+    cleaned = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    return " ".join(cleaned.split())
+
+
+def _default_name(path: str) -> str:
+    """Derive the display name for a newly added entry from its path.
+
+    ``.bat``/``.cmd`` launchers often have generic file names
+    (``run.bat``, ``launch.bat``) that identify nothing, so for those the
+    containing folder's name is used instead (sanitized). Every other
+    program keeps its file base name. A launcher directly at a drive root
+    has no folder name and falls back to the file base name.
+    """
+    base = os.path.splitext(os.path.basename(path))[0]
+    if os.path.splitext(path)[1].lower() in (".bat", ".cmd"):
+        w = PureWindowsPath(path)
+        if w.drive.startswith("\\\\"):
+            # UNC path: the share is part of the drive (\\server\share).
+            folder = w.drive.rsplit("\\", 1)[-1]
+        else:
+            folder = w.parent.name  # "" at drive roots
+        folder = _sanitize_name(folder)
+        if folder:
+            return folder
+    return base
+
+
+def _missing_title_entries(entries: list[dict]) -> list[dict]:
+    """``entries`` that are ``.bat``/``.cmd`` launchers with no title set.
+
+    Without a title the dock can't recognize the running instance of a batch
+    launcher (it runs as ``cmd.exe``, shared with other programs), so
+    click-again relaunches instead of switching. Detection is event-driven
+    (startup, app added, profile switch) — never polled.
+    """
+    return [
+        entry
+        for entry in entries
+        if not str(entry.get("title", "")).strip()
+        and os.path.splitext(entry.get("exe", ""))[1].lower()
+        in (".bat", ".cmd")
+    ]
 
 
 def load_profiles(path: str = CONFIG_PATH) -> tuple[list[dict], str]:
@@ -695,15 +749,23 @@ class _HoverTip(QLabel):
         )
         self.hide()
 
+    def _fit(self, text: str) -> None:
+        """Set ``text`` and resize the label for it (word-wrapped).
+
+        Multi-line tips (e.g. the missing-title warning) wrap at
+        ``TIP_MAX_WIDTH_PX``; single-line tips keep their natural width.
+        """
+        self.setText(text)
+        self.setWordWrap(True)
+        br = self.fontMetrics().boundingRect(
+            QRect(0, 0, TIP_MAX_WIDTH_PX, 0), Qt.TextWordWrap, text
+        )
+        self.setFixedSize(max(br.width() + 20, 48), max(br.height() + 12, 26))
+
     def show_at(self, text: str, right_x: int, center_y: int) -> None:
         """Show ``text`` with its right edge at ``right_x`` and vertical
         centre at ``center_y`` (global logical coordinates)."""
-        self.setText(text)
-        fm = self.fontMetrics()
-        self.setFixedSize(
-            max(fm.horizontalAdvance(text) + 20, 48),
-            max(fm.height() + 12, 26),
-        )
+        self._fit(text)
         self.move(right_x - self.width(), center_y - self.height() // 2)
         self.show()
         self.raise_()
@@ -711,15 +773,33 @@ class _HoverTip(QLabel):
     def show_at_left(self, text: str, left_x: int, center_y: int) -> None:
         """Show ``text`` with its left edge at ``left_x`` and vertical
         centre at ``center_y`` (global logical coordinates)."""
-        self.setText(text)
-        fm = self.fontMetrics()
-        self.setFixedSize(
-            max(fm.horizontalAdvance(text) + 20, 48),
-            max(fm.height() + 12, 26),
-        )
+        self._fit(text)
         self.move(left_x, center_y - self.height() // 2)
         self.show()
         self.raise_()
+
+
+class _WarnBadge(QLabel):
+    """The '!' badge at the bottom of the panel.
+
+    Shown while an active-profile ``.bat``/``.cmd`` entry has no window
+    title set (see ``AppPanelDock._refresh_title_warning``). Hovering it
+    explains which apps are affected and how to set their title; the tip is
+    drawn by the dock like every other tip (``_schedule_warn_tip``), since
+    Qt tooltips would render behind the always-on-top panel.
+    """
+
+    def enterEvent(self, event) -> None:
+        dock = self.window()
+        if hasattr(dock, "_schedule_warn_tip"):
+            dock._schedule_warn_tip()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        dock = self.window()
+        if hasattr(dock, "_cancel_tip"):
+            dock._cancel_tip()
+        super().leaveEvent(event)
 
 
 class _AppButton(QToolButton):
@@ -1123,7 +1203,8 @@ class AppPanelDock(QWidget):
         self._drag_start_ids: list[int] = []
         self._tip = _HoverTip()
         self._tip_text = ""
-        self._tip_button: _AppButton | None = None
+        self._tip_button: QWidget | None = None
+        self._warn_names: list[str] = []
         self._tip_timer = QTimer(self)
         self._tip_timer.setSingleShot(True)
         self._tip_timer.setInterval(TOOLTIP_DELAY_MS)
@@ -1172,16 +1253,32 @@ class AppPanelDock(QWidget):
         self._layout.setSpacing(6)
         # Leading + trailing stretch; rows are inserted between them
         # (``_rebuild_rows`` inserts above the last stretch, so the
-        # trailing one must exist before the first rebuild).
+        # trailing one must exist before the first rebuild). The
+        # missing-title warning badge is pinned after the trailing stretch
+        # — the very bottom of the panel — and hidden unless an
+        # active-profile .bat/.cmd entry has no title set.
         self._layout.addStretch(1)
         self._layout.addStretch(1)
+        self._warn_badge = _WarnBadge(self._panel)
+        self._warn_badge.setText("!")
+        self._warn_badge.setFixedSize(16, 16)
+        self._warn_badge.setAlignment(Qt.AlignCenter)
+        self._warn_badge.setStyleSheet(
+            "color: #ffffff; background: rgba(229, 57, 53, 230); "
+            "border-radius: 8px; font-weight: bold; font-size: 12px;"
+        )
+        self._warn_badge.hide()
+        self._layout.addWidget(self._warn_badge)
         self._rebuild_rows()
 
     def _rebuild_rows(self) -> None:
         """Recreate the icon rows for the active profile's entries.
 
         Used at startup and whenever the profile is switched or deleted:
-        every row widget is dropped and rebuilt from ``self._entries``.
+        every row widget is dropped and rebuilt from ``self._entries``. Rows
+        are inserted above the trailing stretch and the warning badge (the
+        layout ends ``[stretch, badge]``), and the missing-title warning is
+        recomputed for the new profile.
         """
         for row, _pill, _entry in self._items:
             self._layout.removeWidget(row)
@@ -1189,9 +1286,10 @@ class AppPanelDock(QWidget):
         self._items = []
         for entry in self._entries:
             row, pill, _button = self._make_row(entry)
-            self._layout.insertWidget(self._layout.count() - 1, row)
+            self._layout.insertWidget(self._layout.count() - 2, row)
             self._items.append((row, pill, entry))
         self._refresh_active_state()
+        self._refresh_title_warning()
 
     def _make_row(self, entry: dict) -> tuple[QWidget, QLabel, QToolButton]:
         """Build one icon row (active-state pill + icon button) for ``entry``."""
@@ -1227,8 +1325,9 @@ class AppPanelDock(QWidget):
     def _append_row(self, entry: dict) -> None:
         """Add an icon row at the end of the list (above the trailing stretch)."""
         row, pill, _button = self._make_row(entry)
-        self._layout.insertWidget(self._layout.count() - 1, row)
+        self._layout.insertWidget(self._layout.count() - 2, row)
         self._items.append((row, pill, entry))
+        self._refresh_title_warning()
 
     # -- hover tooltip --------------------------------------------------------
     def _schedule_tip(self, entry: dict, button: _AppButton) -> None:
@@ -1259,6 +1358,37 @@ class AppPanelDock(QWidget):
         self._tip_timer.stop()
         self._tip_button = None
         self._tip.hide()
+
+    # -- missing-title warning --------------------------------------------------
+    def _refresh_title_warning(self) -> None:
+        """Show or hide the '!' badge based on the active profile's entries.
+
+        The badge appears while any ``.bat``/``.cmd`` entry has no title set.
+        Recomputed only at the moments the entry list can change: startup,
+        app added/removed, title set, and profile switches (``_rebuild_rows``)
+        — never polled.
+        """
+        self._warn_names = [e["name"] for e in _missing_title_entries(self._entries)]
+        if self._warn_names:
+            self._warn_badge.show()
+        else:
+            self._warn_badge.hide()
+            self._cancel_tip()
+
+    def _schedule_warn_tip(self) -> None:
+        """Start the hover delay for the missing-title warning tooltip."""
+        if not self._warn_names:
+            return
+        self._cancel_tip()
+        names = "\n".join(f"• {name}" for name in self._warn_names)
+        self._tip_text = (
+            f"No window title is set for:\n{names}\n\n"
+            "Run the app and write down the text in the top bar of its "
+            "window (it can't be copied). Then right-click the app's icon "
+            "in the panel and choose \"Set Title\" to type it in."
+        )
+        self._tip_button = self._warn_badge
+        self._tip_timer.start()
 
     # -- drag to reorder ------------------------------------------------------
     def _begin_drag(self, button: _AppButton, global_pos: QPoint) -> None:
@@ -1313,8 +1443,9 @@ class AppPanelDock(QWidget):
 
         The row widget (and its active-state pill) travels with the entry, so
         the pill always stays glued to the same app. The layout is
-        ``[stretch, row0..rowN, stretch]``; item ``i`` lives at layout index
-        ``i + 1``.
+        ``[stretch, row0..rowN, stretch, warn-badge]``; item ``i`` lives at
+        layout index ``i + 1`` (the badge sits at the very end, outside the
+        row zone).
         """
         idx = self._index_of(entry)
         if idx < 0 or idx == target_index:
@@ -2033,7 +2164,13 @@ class AppPanelDock(QWidget):
 
     # -- add / remove apps ------------------------------------------------------
     def _add_app(self) -> None:
-        """Open a file picker and add the chosen program to the panel."""
+        """Open a file picker and add the chosen program to the panel.
+
+        The display name comes from the file's base name, except for
+        ``.bat``/``.cmd`` launchers (often generically named, like
+        ``launch.bat``), which get their containing folder's name instead —
+        see :func:`_default_name`.
+        """
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Add app",
@@ -2043,7 +2180,7 @@ class AppPanelDock(QWidget):
         if not path:
             return
         entry = {
-            "name": os.path.splitext(os.path.basename(path))[0],
+            "name": _default_name(path),
             "exe": path,
             "resolved": win32.resolve_exe(path),
             "icon": "",
@@ -2099,8 +2236,37 @@ class AppPanelDock(QWidget):
         if not accepted:
             return
         entry["title"] = dialog.textValue().strip()
+        updated = self._propagate_title(entry)
         self._persist()
         self._refresh_active_state()
+        self._refresh_title_warning()
+        if updated:
+            _note(f"propagated title to {updated} same-path entries")
+
+    def _propagate_title(self, entry: dict) -> int:
+        """Give ``entry``'s title to every entry pointing at the same path.
+
+        The same program listed in several profiles is the same window, so
+        one title fits all of them: entries with an identical path (matched
+        case-insensitively, via the resolved path, falling back to ``exe``)
+        get their title replaced — in every profile, including the active
+        one. Entries are mutated in place; the caller's persist writes them
+        to ``config.json``. Returns how many entries were updated.
+        """
+        key = os.path.normcase(entry.get("resolved") or entry.get("exe", ""))
+        if not key:
+            return 0
+        title = entry.get("title", "")
+        updated = 0
+        for profile in self._profiles:
+            for other in profile["entries"]:
+                if other is entry:
+                    continue
+                other_key = os.path.normcase(other.get("resolved") or other.get("exe", ""))
+                if other_key == key and other.get("title", "") != title:
+                    other["title"] = title
+                    updated += 1
+        return updated
 
     def _remove_entry(self, entry: dict) -> None:
         """Drop ``entry`` from the panel and persist the change."""
@@ -2114,6 +2280,7 @@ class AppPanelDock(QWidget):
         self._entries[:] = [e for e in self._entries if e is not entry]
         self._persist()
         self._refresh_active_state()
+        self._refresh_title_warning()
 
     def _quit(self) -> None:
         app = QApplication.instance()
@@ -2140,6 +2307,12 @@ def _selftest() -> int:
     )
     for entry in entries:
         print(f"    - {entry['name']} -> {entry['resolved']}")
+    missing_titles = _missing_title_entries(entries)
+    if missing_titles:
+        print(
+            f"[WARN] no title set for: {', '.join(e['name'] for e in missing_titles)}"
+            " (right-click the icon -> Set Title)"
+        )
 
     settings = load_settings()
     print(
