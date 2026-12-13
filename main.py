@@ -33,7 +33,15 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     Qt,
 )
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -42,6 +50,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFileIconProvider,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -52,6 +61,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QSlider,
     QStyle,
+    QTextBrowser,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -59,7 +69,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.6"
+__version__ = "0.2.4.8"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -1126,8 +1136,9 @@ class _SettingsDialog(QDialog):
         self.accept()
 
 
-#: The Help dialog's guide. QLabel rich text supports only a small HTML
-#: subset, so keep it to <p>, <br> and <b> (plain ASCII).
+#: The Help dialog's guide. Rendered by a read-only QTextBrowser so the
+#: text can be highlighted and copied; kept to a small HTML subset
+#: (<p>, <br>, <b>, plain ASCII) for consistency.
 _HELP_HTML = """
 <p><b>How the dock works</b><br>
 Click an icon to launch an app; click it again to switch to its window when
@@ -1149,18 +1160,37 @@ the Windows taskbar.</p>
 Set one (right-click the icon, <b>Set Title</b>) when you launch the app
 outside the panel, or when its window is a console hosted by Windows
 Terminal — those aren't in the launched process tree. A stable name works
-too: put <b>title MyApp</b> as the first line of the .bat and set the same
-title in the panel.</p>
+too, and it's worth setting up for browser-based apps like ComfyUI, whose
+window is the server's console. Without it, the console's title is just the
+command that launched it, which changes with every way you start it. So:
+put <b>title ComfyUI</b> as the first line of the .bat to pin the window's
+title, then set the same name via <b>Set Title</b> on the icon. The panel
+matches that exact word, and click-again switches to the window — and
+lights the pill — however the app was launched.</p>
 """
+
+
+def _help_text_height(text_width: int) -> int:
+    """Height needed to render all of ``_HELP_HTML`` at ``text_width``.
+
+    A ``QTextBrowser``'s size hint ignores its document, so without this the
+    guide would be clipped and need a scrollbar. Laying out a throwaway
+    ``QTextDocument`` at the dialog's text width gives the height that shows
+    everything (plus a small margin for rounding/font differences).
+    """
+    doc = QTextDocument()
+    doc.setHtml(_HELP_HTML)
+    doc.setTextWidth(text_width)
+    return int(doc.size().height()) + 8
 
 
 class _HelpDialog(QDialog):
     """Read-only guide shown from the context menu's Help item.
 
     Explains launch-or-switch, how batch launchers are tracked by PID, and
-    when a window title still helps. Closes with the Close button or Escape;
-    the dock shows it centered on its monitor, above the topmost dock (see
-    ``AppPanelDock._open_help``).
+    when a window title still helps. The text can be highlighted and copied.
+    Closes with the Close button or Escape; the dock shows it centered on its
+    monitor, above the topmost dock (see ``AppPanelDock._open_help``).
     """
 
     def __init__(self, parent=None):
@@ -1169,12 +1199,28 @@ class _HelpDialog(QDialog):
         self.setMinimumWidth(460)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        side_margin = 16
+        layout.setContentsMargins(side_margin, 14, side_margin, 14)
         layout.setSpacing(10)
 
-        text = QLabel(_HELP_HTML)
-        text.setTextFormat(Qt.RichText)
-        text.setWordWrap(True)
+        # QTextBrowser is read-only but lets the reader highlight and copy
+        # the text (QLabel's rich text is not selectable). Selection is enabled
+        # for both mouse and keyboard; frameless and transparent so it blends
+        # with the dialog. documentMargin is zeroed so the viewport width equals
+        # the content width, and the height is matched to the whole document so
+        # the guide shows in full without a scrollbar.
+        text = QTextBrowser()
+        text.setHtml(_HELP_HTML)
+        text.setReadOnly(True)
+        text.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
+        )
+        text.setFrameStyle(QFrame.NoFrame)
+        text.document().setDocumentMargin(0)
+        text.setStyleSheet("background: transparent; border: none;")
+        text.setMinimumHeight(
+            _help_text_height(self.minimumWidth() - 2 * side_margin)
+        )
         layout.addWidget(text)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -1969,10 +2015,14 @@ class AppPanelDock(QWidget):
         screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
         avail = screen.availableGeometry()
         dialog.adjustSize()
-        hint = dialog.sizeHint()
+        # Center on the size adjustSize() settled on, not sizeHint(): the hint
+        # can be narrower than the dialog (the Help dialog's QTextBrowser hints
+        # ~288 px wide while the dialog is fixed at 460), which would offset the
+        # centering. For dialogs that size to their content the two are equal.
+        size = dialog.size()
         dialog.move(
-            avail.center().x() - hint.width() // 2,
-            avail.center().y() - hint.height() // 2,
+            avail.center().x() - size.width() // 2,
+            avail.center().y() - size.height() // 2,
         )
         with self._poll_frozen():
             return dialog.exec() == QDialog.DialogCode.Accepted

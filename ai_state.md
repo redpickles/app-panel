@@ -20,7 +20,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.4.6` (`__version__`). Launch-tracking mechanism verified live (PID capture, tree walk, window lookup for a bat-spawned GUI child, dead-root → empty). All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.4.8` (`__version__`). v0.2.4.8 rewrote the Help "When a title still helps" paragraph (stable-name guidance with a ComfyUI example); HTML parses + measures via `_help_text_height` (offscreen check in `%TEMP%\opencode\help_html_check.py`). Launch-tracking mechanism verified live (PID capture, tree walk, window lookup for a bat-spawned GUI child, dead-root → empty). All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
 
 ## Decisions & Gotchas
 
@@ -30,7 +30,7 @@ One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 - **Docking position (v0.2.0.0, device-based):** `dock_side` + `dock_device`; legacy `dock_screen` migrated on load; seam lockout, startup normalization, live re-anchoring, dynamic Settings radios. Details: `docs/docking.md`.
 - **Config durability (v0.2.1.2):** atomic save (pid-suffixed `.tmp` → `os.replace`); unreadable `config.json` is quarantined to `config.json.bak`, never overwritten; `save_config` is read-modify-write, writes only user-editable keys, best-effort.
 - **Profiles (v0.2.1.0):** `profiles` + `active_profile`; legacy flat `programs` migrates to **General**; saves mirror the active profile into `programs`. `self._entries` must stay the SAME list object as the active profile's entries — rebind (never content-copy) when switching or importing. General can't be renamed/deleted; rename collision aborts; deleting the active profile falls back to General.
-- **Menus / dialogs:** Qt context menus activate with ANY mouse button on Windows → `_ProfilesMenu` intercepts right-clicks; management menus open via `QTimer.singleShot(0, …)`. Dialogs: topmost, centered on the dock's monitor, polling frozen. Help modal (v0.2.4.2): `_HelpDialog`, `_HELP_HTML` (rich-text subset `<p>`/`<br>`/`<b>`).
+- **Menus / dialogs:** Qt context menus activate with ANY mouse button on Windows → `_ProfilesMenu` intercepts right-clicks; management menus open via `QTimer.singleShot(0, …)`. Dialogs: topmost, centered on the dock's monitor, polling frozen. Help modal (v0.2.4.2; selectable text v0.2.4.7): `_HelpDialog` renders `_HELP_HTML` in a read-only `QTextBrowser` (text highlightable/copyable; `<p>`/`<br>`/`<b>` subset). Its sizeHint ignores the document, so `_help_text_height()` sets the height from a measured `QTextDocument` — detail in `docs/gotchas.md`.
 - **Layout invariant:** `self._layout` = `[stretch, rows…, stretch]`; row `i` at layout index `i+1`; rows insert at `count()-1` (nothing pinned after the trailing stretch since the badge was removed in v0.2.4.6).
 - **Title setting:** the red **!** badge was removed in v0.2.4.6 (titles optional since launch tracking, v0.2.4.5; Help covers when a title helps). `_set_title` propagates the title to same-path entries in all profiles (`_propagate_title`); `_add_app` copies `title`/`match` from a same-path entry (v0.2.4.4). Console prints must be ASCII (cp1252).
 - **Drag reorder (v0.1.1.3):** hand-rolled on `_AppButton` (not QDrag); ≥6 px starts a drag; drag-end click swallowed; retract frozen mid-drag.
