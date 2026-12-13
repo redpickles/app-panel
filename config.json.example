@@ -23,5 +23,8 @@
       "name": "File Explorer",
       "exe": "explorer.exe"
     }
-  ]
+  ],
+  "settings": {
+    "bar_height_pct": 50
+  }
 }

@@ -29,14 +29,17 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFileIconProvider,
-    QDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
+    QSlider,
+    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,7 +47,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.5"
+__version__ = "0.1.1.6"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -54,6 +57,9 @@ DWELL_SECONDS = 0.200          # hover time before the dock reveals
 RETRACT_GRACE_SECONDS = 0.250  # time outside the dock before it hides
 RETRACT_BUFFER_PX = 10         # extra margin around the dock while open
 PANEL_WIDTH_LOGICAL = 72       # dock width in logical (DPI-independent) px
+MIN_BAR_HEIGHT_PCT = 25        # slider minimum: dock height as % of monitor height
+DEFAULT_BAR_HEIGHT_PCT = 50    # default dock height (% of monitor height)
+MAX_BAR_HEIGHT_PCT = 90        # slider maximum: dock height as % of monitor height
 ICON_SIZE = 32                 # icon size in logical px
 CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
@@ -88,14 +94,21 @@ DEFAULT_ENTRIES = [
 ]
 
 
-def load_config(path: str = CONFIG_PATH) -> list[dict]:
-    """Load and normalize the curated program list from ``config.json``."""
+def _read_config_data(path: str = CONFIG_PATH) -> dict:
+    """Read ``config.json`` as a dict; empty dict when missing or unreadable."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        raw = data.get("programs", [])
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        raw = DEFAULT_ENTRIES
+        return {}
+
+
+def load_config(path: str = CONFIG_PATH) -> list[dict]:
+    """Load and normalize the curated program list from ``config.json``."""
+    raw = _read_config_data(path).get("programs", [])
+    if not isinstance(raw, list):
+        raw = []
 
     entries = []
     for item in raw:
@@ -115,13 +128,38 @@ def load_config(path: str = CONFIG_PATH) -> list[dict]:
     return entries or DEFAULT_ENTRIES
 
 
-def save_config(entries: list[dict], path: str = CONFIG_PATH) -> None:
-    """Persist the curated program list back to ``config.json``.
+def load_settings(path: str = CONFIG_PATH) -> dict:
+    """Load user settings from ``config.json``, normalized to valid values.
 
-    Only the user-editable keys are written (the derived ``resolved`` path is
-    dropped) so the file stays clean and re-loadable. Saving is best-effort:
-    a failure here never crashes the dock, it just isn't persisted.
+    Unknown or malformed values fall back to the defaults; ``bar_height_pct``
+    is clamped to the slider's allowed range.
     """
+    raw = _read_config_data(path).get("settings")
+    if not isinstance(raw, dict):
+        raw = {}
+    try:
+        pct = int(raw.get("bar_height_pct", DEFAULT_BAR_HEIGHT_PCT))
+    except (TypeError, ValueError):
+        pct = DEFAULT_BAR_HEIGHT_PCT
+    return {
+        "bar_height_pct": min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, pct))
+    }
+
+
+def save_config(
+    entries: list[dict],
+    settings: dict | None = None,
+    path: str = CONFIG_PATH,
+) -> None:
+    """Persist the curated program list (and optionally settings) to ``config.json``.
+
+    Only the user-editable program keys are written (the derived ``resolved`` path
+    is dropped) so the file stays clean and re-loadable. Keys not managed here
+    (including ``settings`` when not passed) are preserved from the existing file.
+    Saving is best-effort: a failure here never crashes the dock, it just isn't
+    persisted.
+    """
+    data = _read_config_data(path)
     programs = []
     for e in entries:
         item = {"name": e["name"], "exe": e["exe"]}
@@ -132,9 +170,12 @@ def save_config(entries: list[dict], path: str = CONFIG_PATH) -> None:
         if e.get("match"):
             item["match"] = e["match"]
         programs.append(item)
+    data["programs"] = programs
+    if settings is not None:
+        data["settings"] = settings
     try:
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"programs": programs}, fh, indent=2)
+            json.dump(data, fh, indent=2)
             fh.write("\n")
     except OSError:
         pass
@@ -294,6 +335,74 @@ class _AppButton(QToolButton):
         dock._exec_menu(menu, event.globalPos())
 
 
+class _SettingsDialog(QDialog):
+    """Settings modal: bar-height slider with live preview and a reset icon.
+
+    Moving the slider applies the new bar height in real time via
+    ``dock.set_bar_height`` (the dock recomputes and repositions itself
+    immediately, even though the hover-poll timer is frozen while the
+    dialog is open). The value is written to ``config.json`` only after the
+    dialog closes, and only when it actually changed.
+    """
+
+    def __init__(self, dock: "AppPanelDock", current_pct: int, parent=None):
+        super().__init__(parent)
+        self._dock = dock
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(360)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        title = QLabel("Bar height")
+        title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        self._slider = QSlider(Qt.Horizontal)
+        self._slider.setRange(MIN_BAR_HEIGHT_PCT, MAX_BAR_HEIGHT_PCT)
+        self._slider.setValue(current_pct)
+        self._slider.setToolTip(
+            "Dock height as a percentage of the monitor's height"
+        )
+        row.addWidget(self._slider, 1)
+
+        self._value_label = QLabel()
+        self._value_label.setMinimumWidth(42)
+        row.addWidget(self._value_label)
+
+        reset = QToolButton()
+        reset.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
+        reset.setToolTip(f"Reset to default ({DEFAULT_BAR_HEIGHT_PCT}%)")
+        reset.setAutoRaise(True)
+        reset.setCursor(Qt.PointingHandCursor)
+        reset.clicked.connect(
+            lambda: self._slider.setValue(DEFAULT_BAR_HEIGHT_PCT)
+        )
+        row.addWidget(reset)
+
+        layout.addLayout(row)
+        self._update_label(current_pct)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._slider.valueChanged.connect(self._on_slider_changed)
+
+    def _on_slider_changed(self, value: int) -> None:
+        self._update_label(value)
+        self._dock.set_bar_height(value)
+
+    def _update_label(self, value: int) -> None:
+        self._value_label.setText(f"{value}%")
+
+
 class AppPanelDock(QWidget):
     """The auto-hiding dock window itself."""
 
@@ -304,6 +413,7 @@ class AppPanelDock(QWidget):
     def __init__(self, entries: list[dict]):
         super().__init__()
         self._entries = entries
+        self._settings = load_settings()
         self._slide = 0.0
         self._state = "hidden"  # hidden | opening | visible | closing
         self._dwell_start: float | None = None
@@ -475,7 +585,7 @@ class AppPanelDock(QWidget):
         self._drag_button = None
         self._drag_start_ids = []
         if changed:
-            save_config(self._entries)
+            self._persist()
 
     def _index_of(self, entry: dict) -> int:
         for i, (_row, _pill, e) in enumerate(self._items):
@@ -532,7 +642,8 @@ class AppPanelDock(QWidget):
             self._dpr = win32.get_monitor_dpi(monitor["device"])
 
         height = monitor["bottom"] - monitor["top"]
-        phys_h = height // 2  # middle 50% of the monitor height
+        pct = self._settings["bar_height_pct"]
+        phys_h = max(1, round(height * pct / 100))
         self._phys_w = round(PANEL_WIDTH_LOGICAL * self._dpr)
         self._phys_h = phys_h
         self._panel_top = monitor["top"] + (height - phys_h) // 2
@@ -545,6 +656,26 @@ class AppPanelDock(QWidget):
             return
         x = self._panel_right - int(round(slide * self._phys_w))
         win32.set_window_pos(self._hwnd, x, self._panel_top, self._phys_w, self._phys_h)
+
+    def set_bar_height(self, pct: int) -> None:
+        """Apply a new bar height live: percent of the monitor's height.
+
+        Called by the settings dialog while its slider moves. The dock's
+        rectangle is recomputed and repositioned immediately so the change
+        is visible in real time — needed because the hover-poll timer (the
+        only other caller of ``_update_geometry``) is frozen while the
+        dialog is open.
+        """
+        pct = min(MAX_BAR_HEIGHT_PCT, max(MIN_BAR_HEIGHT_PCT, int(pct)))
+        if pct == self._settings["bar_height_pct"]:
+            return
+        self._settings["bar_height_pct"] = pct
+        monitor = win32.get_rightmost_monitor()
+        if monitor is None:
+            return
+        self._update_geometry(monitor)
+        if self.isVisible():
+            self._position_window(self._slide)
 
     # -- polling state machine ----------------------------------------------
     def _poll(self) -> None:
@@ -679,9 +810,51 @@ class AppPanelDock(QWidget):
     def _build_context_menu(self) -> QMenu:
         menu = QMenu(self._panel)
         menu.addAction("Add app").triggered.connect(self._add_app)
+        menu.addAction("Settings").triggered.connect(self._open_settings)
         menu.addSeparator()
         menu.addAction("Close App Panel").triggered.connect(self._quit)
         return menu
+
+    def _persist(self) -> None:
+        """Save the current entries and settings to ``config.json``."""
+        save_config(self._entries, settings=self._settings)
+
+    def _open_settings(self) -> None:
+        """Open the settings modal, centered on the dock's monitor.
+
+        Like the Set Title prompt, it is raised above the topmost dock and
+        hover-retract is frozen while it's open, so the dock can't retract
+        underneath it (hiding the dock would also hide its owned dialog).
+        Slider moves apply the bar height in real time; the value is
+        persisted when the dialog closes, but only if it changed.
+        """
+        original_pct = self._settings["bar_height_pct"]
+        dialog = _SettingsDialog(self, original_pct, self)
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+
+        # Center on the monitor that contains the dock so the dialog sits
+        # fully on-screen and clear of the dock's right-edge strip.
+        anchor = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        dialog.adjustSize()
+        hint = dialog.sizeHint()
+        dialog.move(
+            avail.center().x() - hint.width() // 2,
+            avail.center().y() - hint.height() // 2,
+        )
+
+        was_running = self._poll_timer.isActive()
+        if was_running:
+            self._poll_timer.stop()
+        try:
+            dialog.exec()
+        finally:
+            if was_running:
+                self._poll_timer.start()
+
+        if self._settings["bar_height_pct"] != original_pct:
+            self._persist()
 
     # -- add / remove apps ------------------------------------------------------
     def _add_app(self) -> None:
@@ -703,7 +876,7 @@ class AppPanelDock(QWidget):
             "match": [],
         }
         self._entries.append(entry)
-        save_config(self._entries)
+        self._persist()
         self._append_row(entry)
         self._refresh_active_state()
 
@@ -751,7 +924,7 @@ class AppPanelDock(QWidget):
         if not accepted:
             return
         entry["title"] = dialog.textValue().strip()
-        save_config(self._entries)
+        self._persist()
         self._refresh_active_state()
 
     def _remove_entry(self, entry: dict) -> None:
@@ -763,7 +936,7 @@ class AppPanelDock(QWidget):
                 self._items.pop(i)
                 break
         self._entries = [e for e in self._entries if e is not entry]
-        save_config(self._entries)
+        self._persist()
         self._refresh_active_state()
 
     def _quit(self) -> None:
@@ -782,6 +955,12 @@ def _selftest() -> int:
     for entry in entries:
         print(f"    - {entry['name']} -> {entry['resolved']}")
     ok = ok and bool(entries)
+
+    settings = load_settings()
+    print(
+        f"[PASS] settings: bar height {settings['bar_height_pct']}% "
+        f"(range {MIN_BAR_HEIGHT_PCT}-{MAX_BAR_HEIGHT_PCT}%)"
+    )
 
     monitor = win32.get_rightmost_monitor()
     print(f"[{'PASS' if monitor else 'FAIL'}] rightmost monitor: {monitor}")

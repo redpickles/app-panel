@@ -7,11 +7,12 @@ The dock sticks to the **outer right edge of the rightmost monitor** and behaves
 ## Features
 
 - **Edge-triggered auto-hide** — a 2 px hotzone along the right monitor edge reveals the dock after a 200 ms hover dwell; it slides back out 250 ms after the cursor leaves (plus a 10 px buffer).
-- **Anti-scrollbar / anti-close-button protection** — the trigger zone covers only the middle 50% of the monitor's height, and the dock never triggers while a mouse button is held down (scrollbar drags, window-control clicks).
+- **Anti-scrollbar / anti-close-button protection** — the trigger zone covers only the dock's centered vertical range (default: middle 50% of the monitor's height, adjustable via **Settings**), and the dock never triggers while a mouse button is held down (scrollbar drags, window-control clicks).
 - **Dynamic multi-monitor support** — monitor bounds are queried live via `EnumDisplayMonitors` / `GetMonitorInfoW`; nothing is hardcoded, and DPI scaling is handled.
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
 - **Drag to reorder** — press an icon and drag it up or down to rearrange the dock; the icon moves live under the cursor and the new order is written back to `config.json` immediately. A plain click (movement under 6 px) still launch-or-switches, and the dock never retracts mid-drag.
-- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel) and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
+- **Adjustable bar height** — right-click the dock → **Settings** opens a modal with a **Bar height** slider (25%–90% of the screen height, default 50%) that resizes the dock **in real time** as you drag, plus a reset icon (↻) that restores the default. The choice persists to `config.json`.
+- **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel), **Settings** (bar-height slider), and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the left side only** (the right edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
 
@@ -40,9 +41,20 @@ venv\Scripts\pythonw.exe main.py
     { "name": "Notepad", "exe": "notepad.exe" },
     { "name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"] },
     { "name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"] }
-  ]
+  ],
+  "settings": {
+    "bar_height_pct": 50
+  }
 }
 ```
+
+### Settings
+
+| Field | Default | Description |
+|---|---|---|
+| `settings.bar_height_pct` | `50` | Dock height as a percentage of the monitor's height. Valid range **25–90**; out-of-range or malformed values are clamped to the nearest bound. Set it via right-click → **Settings** (slider + reset icon) or by editing `config.json`. |
+
+### Programs
 
 | Field | Required | Description |
 |---|---|---|
@@ -72,7 +84,7 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 
 ## Behavior details
 
-- **Trigger zone:** outermost 2 px of the right monitor, vertically limited to the dock's centered Y-range (middle 50% of the monitor height), so the top-right Close (X) button and upper/lower scrollbar areas stay unobstructed.
+- **Trigger zone:** outermost 2 px of the right monitor, vertically limited to the dock's centered Y-range (its configured height percentage of the monitor — default 50%), so the top-right Close (X) button and upper/lower scrollbar areas stay unobstructed.
 - **Dwell:** the cursor must stay inside the hotzone for 200 ms continuously; quick sweeps and flicks never open the dock.
 - **Drag suppression:** while the left or right mouse button is held (`GetAsyncKeyState`), the dock never triggers.
 - **Hidden state:** the window is fully hidden, so it never intercepts clicks meant for underlying scrollbars or window controls.
@@ -81,6 +93,7 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 - **Drag reorder:** pressing an icon and moving it ≥ 6 px starts a drag (the cursor changes to a move cursor); the icon jumps to whichever row the cursor crosses. Releasing saves the new order to `config.json`; the click that ends the drag never launches the app. The dock stays open while dragging even if the cursor briefly leaves its bounds.
 - **Icon tooltip:** hovering an icon for ~400 ms shows a small label to the left of the dock with the entry's configured title (falling back to its display name). The tooltip is a custom topmost label — the dock itself is always-on-top, which would hide a standard Qt tooltip behind the panel. It disappears when you move away, retract, or start a drag.
 - **Add / remove / set title:** right-click the dock → **Add app** opens a file picker (defaults to programs; choose any file) and appends the chosen program to the end of the panel. Right-click an icon → **Set Title** prompts for the window title (required for `.bat`/`.cmd` launchers so click-again switches instead of relaunching), or **Remove from panel** deletes the entry. All persist to `config.json` right away. Note: **Add app** writes only `name`/`exe`, so a batch launcher still needs its `title` set (via **Set Title** or `config.json`) — see **Scripts / batch files**.
+- **Settings (bar height):** right-click the dock → **Settings** opens a modal with a **Bar height** slider spanning 25%–90% of the monitor's height (default 50%). Dragging the slider resizes the dock **live**, while the dialog is open; the hover-retract timer is paused so the dock stays visible behind it. The ↻ icon resets to the default. The value is written to `config.json` when the dialog closes, but only if it changed.
 - **Exit:** right-click the dock (panel or its transparent margins) and choose **Close App Panel** to quit. The hover-retract timer is paused while any menu is open, so the dock won't slide away underneath it.
 
 ## Project layout
