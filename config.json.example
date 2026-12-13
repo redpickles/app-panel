@@ -11,6 +11,15 @@
       "title": "Advanced Clipboard Manager"
     },
     {
+      "name": "launch-picker",
+      "exe": "D:/Han/Apps/Design/color-picker/launch-picker.bat",
+      "title": "Color Picker"
+    },
+    {
+      "name": "IrfanViewPortable",
+      "exe": "C:/Portable Apps/IrfanViewPortable/IrfanViewPortable.exe"
+    },
+    {
       "name": "File Explorer",
       "exe": "explorer.exe"
     }

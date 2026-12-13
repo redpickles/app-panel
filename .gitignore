@@ -148,6 +148,7 @@ prepros.config
 _backup/
 _archive/
 .agent-ignore/
+*.config.json
 
 # --- Package Manager Lock Files ---
 # !!! READ THIS !!!
