@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0 (removed v0.2.4.6); launch-cwd fix v0.2.4.1; Help modal v0.2.4.2; About modal v0.2.4.3; PID launch-tracking (titles optional for `.bat`) v0.2.4.5.
+App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 (Python + PySide6 + `ctypes` Win32). It hugs **the outer edge of a chosen monitor** and acts as a **curated launchbar** — never populated with arbitrary windows. Inner-seam positions are forbidden (v0.1.2.0); multi-screen support v0.2.0.0; profiles v0.2.1.0; JSON backup v0.2.2.0; Start with Windows v0.2.3.0; missing-title "!" badge v0.2.4.0 (removed v0.2.4.6); launch-cwd fix v0.2.4.1; Help modal v0.2.4.2; About modal v0.2.4.3; PID launch-tracking (titles optional for `.bat`) v0.2.4.5; Help-text rewrite v0.2.4.8; Store/UWP `shell:AppsFolder` launch + first-startup defaults revamp v0.2.4.9; single-instance guard v0.2.4.10; bundled Clock icon v0.2.4.11.
 
 ## Stack & Architecture
 
@@ -14,13 +14,13 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11 
 
 - `main.py` — dock window, polling state machine, animation, launch/switch, active-pill, runtime add/remove, profiles submenu (`_ProfilesMenu`), Settings modal, backup export/import (`_build_backup`/`_parse_backup`), `--selftest`.
 - `win32_utils.py` — ctypes helpers: monitor enumeration, virtual-screen metrics, cursor/mouse state, window/process/title enumeration, DWM dark mode, icons, launch, autostart registry (`set_start_with_windows`).
-- `config.json` — user's live program list (tracked in git; preserve it — never rewrite it manually). `config.json.example` — shipped template.
+- `config.json` — user's live program list (gitignored runtime-only state; preserve it — never rewrite it manually). `config.json.example` — shipped template.
 - `requirements.txt`, `launch.bat`, `venv/`.
 - Docs: `docs/docking.md` (docking positions), `docs/gotchas.md` (detailed implementation gotchas + test recipes).
 
 ## Status & Constraints
 
-- Verified. `main.py --selftest` passes at `0.2.4.8` (`__version__`). v0.2.4.8 rewrote the Help "When a title still helps" paragraph (stable-name guidance with a ComfyUI example); HTML parses + measures via `_help_text_height` (offscreen check in `%TEMP%\opencode\help_html_check.py`). Launch-tracking mechanism verified live (PID capture, tree walk, window lookup for a bat-spawned GUI child, dead-root → empty). All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. No known blockers.
+- Verified. `main.py --selftest` passes at `0.2.4.11` (`__version__`). v0.2.4.9: defaults revamp (drop Paint + Windows Terminal, add Clock) + Store/UWP `shell:AppsFolder` launch (`os.startfile`; switch/running via `title`). v0.2.4.10: single-instance guard (session-local named mutex; second launch → native "already running" notice + exit) — verified live. v0.2.4.11: default Clock entry bundles the real app icon (`assets/clock.png`, 256 px `Square44x44Logo` extracted from the package's readable `Assets\`) — render verified offscreen (non-blank 32 px pixmap). Launch-tracking verified live. All 13 offscreen suites (`%TEMP%\opencode\`, counts in `docs/gotchas.md`) pass. `config.json` currently absent (user's first-startup test) → the dock shows `DEFAULT_ENTRIES`. One dock running (wrapper+worker pair — the venv `pythonw.exe` is a launcher stub, see `docs/gotchas.md`). No known blockers.
 
 ## Decisions & Gotchas
 
@@ -43,5 +43,5 @@ One-line summaries — detail in `docs/gotchas.md` / `docs/docking.md`:
 
 ## Immediate Next Actions
 
-1. Restart the dock (stale): right-click → Close App Panel → `launch.bat`; try a title-less `.bat` entry (or clear an existing title) to confirm launch-tracking switches + lights the pill.
-2. Optional: wider inner-edge strip; single-instance guard; tray/exit control; per-monitor DPI re-check on display changes.
+1. Dock is running on the new code (single instance, Clock icon bundled). Try the Clock default: it should launch, then switch-to + light the running pill via its `title`.
+2. Optional: wider inner-edge strip; tray/exit control; per-monitor DPI re-check on display changes.

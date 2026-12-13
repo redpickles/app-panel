@@ -69,9 +69,10 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.8"
+__version__ = "0.2.4.11"
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(_SCRIPT_DIR, "config.json")
 
 # --- behavior tuning --------------------------------------------------------
 POLL_INTERVAL_MS = 35          # cursor polling rate (30-40 ms band)
@@ -123,8 +124,17 @@ DEFAULT_ENTRIES = [
     {"name": "File Explorer", "exe": "explorer.exe"},
     {"name": "Notepad", "exe": "notepad.exe"},
     {"name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"]},
-    {"name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"]},
-    {"name": "Paint", "exe": "mspaint.exe"},
+    # Store/UWP app: launch via shell:AppsFolder; its window is hosted by
+    # ApplicationFrameHost.exe (shared by every UWP app), so process-name
+    # matching can't pick it out — the stable window title does. A shell:
+    # path has no shell icon, so the entry bundles the app's real icon
+    # (Square44x44Logo from the Clock package, 256 px) in assets/.
+    {
+        "name": "Clock",
+        "exe": "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+        "title": "Clock",
+        "icon": os.path.join(_SCRIPT_DIR, "assets", "clock.png"),
+    },
 ]
 
 
@@ -2465,6 +2475,12 @@ def _selftest() -> int:
 
 
 def main() -> int:
+    # One dock per session: a second launch (e.g. launch.bat again while the
+    # autostart instance is running) exits with a note instead of docking a
+    # second panel that overlaps the first on hover.
+    if not win32.acquire_single_instance():
+        win32.show_single_instance_notice()
+        return 0
     app = QApplication(sys.argv)
     app.setApplicationName("App Panel")
     app.setApplicationVersion(__version__)

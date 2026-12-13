@@ -522,8 +522,8 @@ def launch(exe_path: str) -> int | None:
 
     The PID lets the dock remember the instance it started and — via the
     process tree — the windows it owns, so batch launchers can be switched to
-    without a window title. Shortcut targets return None: ``os.startfile``
-    gives no handle to track.
+    without a window title. Shortcut and ``shell:`` (Store/UWP) targets return
+    None: ``os.startfile`` gives no handle to track.
 
     Non-shortcut targets run with their own folder as the working
     directory — what Explorer does on double-click. Batch files commonly
@@ -531,8 +531,9 @@ def launch(exe_path: str) -> int | None:
     resolve from that folder; inheriting the dock's cwd broke them.
     """
     try:
-        if exe_path.lower().endswith(".lnk"):
-            # CreateProcess can't follow shortcuts; ShellExecute can.
+        if exe_path.lower().endswith(".lnk") or exe_path.lower().startswith("shell:"):
+            # CreateProcess can't follow shortcuts or shell: paths (Store/UWP
+            # apps launch via shell:AppsFolder\<AUMID>); ShellExecute can.
             os.startfile(exe_path)
             return None
         kwargs = {"close_fds": True}
@@ -590,3 +591,45 @@ def set_start_with_windows(enabled: bool, target: str) -> bool:
         return False
     finally:
         key.Close()
+
+
+# --- single instance ----------------------------------------------------------
+
+#: Named mutex (``Local`` namespace = this user session only) that keeps one
+#: dock instance running. The handle stays open for the process lifetime and
+#: the OS releases it on exit, so a killed or crashed dock never leaves a
+#: stale lock behind.
+SINGLE_INSTANCE_MUTEX = r"Local\AppPanelDock.SingleInstance"
+
+
+def acquire_single_instance() -> bool:
+    """Claim the single-instance mutex; False when a dock is already running.
+
+    Call this before building any UI. A second instance should exit — after
+    :func:`show_single_instance_notice`, if desired — instead of docking a
+    second panel over the first (two panels at the same screen edge alternate
+    on hover and look like flickering between the two lists).
+    """
+    ERROR_ALREADY_EXISTS = 183
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX)
+    if not handle:
+        return True  # best effort: run anyway if the mutex can't be created
+    return kernel32.GetLastError() != ERROR_ALREADY_EXISTS
+
+
+def show_single_instance_notice() -> None:
+    """Tell the user why a second launch did nothing."""
+    user32.MessageBoxW.argtypes = [
+        wintypes.HWND,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+    ]
+    user32.MessageBoxW(
+        None,
+        "App Panel is already running.\nLook at the edge of your monitors.",
+        "App Panel",
+        0x40,  # MB_ICONINFORMATION
+    )

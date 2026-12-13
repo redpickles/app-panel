@@ -48,7 +48,7 @@ venv\Scripts\pythonw.exe main.py
         { "name": "File Explorer", "exe": "explorer.exe" },
         { "name": "Notepad", "exe": "notepad.exe" },
         { "name": "Calculator", "exe": "calc.exe", "match": ["Calculator.exe"] },
-        { "name": "Windows Terminal", "exe": "wt.exe", "match": ["WindowsTerminal.exe"] }
+        { "name": "Clock", "exe": "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App", "title": "Clock" }
       ]
     },
     { "name": "Work", "programs": [] }
@@ -92,7 +92,7 @@ Program entries live inside a profile's `programs` list (see **Profiles** above)
 | Field | Required | Description |
 |---|---|---|
 | `name` | no | Display label. Omitted → falls back to the executable's file name. Shown as the icon tooltip when `title` is not set. **Add app** names `.bat`/`.cmd` entries after their containing folder instead of the file name (batch files are often generically named, e.g. `launch.bat`). |
-| `exe` | yes | Executable path or name. Absolute paths, bare names on `PATH` (e.g. `wt.exe`), and `%SystemRoot%\System32` names all work. |
+| `exe` | yes | Executable path or name. Absolute paths, bare names on `PATH` (e.g. `wt.exe`), `%SystemRoot%\System32` names, and Store/UWP `shell:AppsFolder\<AUMID>` entries all work. |
 | `icon` | no | Path to a custom icon file. When omitted, the dock looks for an icon **next to `exe`**: first an `.ico` with the same base name (`app.bat` → `app.ico`), then a generic `favicon.ico` in the same folder; if neither exists, it falls back to the native Windows icon of the executable. |
 | `match` | no | Extra process names to consider when checking whether the app is already running. Use this for stub launchers (e.g. `calc.exe` actually starts `Calculator.exe`). |
 | `title` | no | Window title used for switch-to-running, the running indicator, and the icon's tooltip. Matched case-insensitively against visible window titles. **Optional** for `.bat`/`.cmd` entries — the dock tracks instances it launches by process tree, so click-again switches without a title. A title only matters when the app is started outside the panel or its window is a console hosted by Windows Terminal. Set it via the icon's right-click → **Set Title**, or edit `config.json`. |
@@ -123,10 +123,15 @@ Note: launching a `.bat` from the dock may open a console window, since the dock
 
 A batch entry with no `title` works fine — launch tracking covers instances started from the dock. The dock's **Help** item (right-click → **Help**) shows a short version of this guide in-app.
 
+### Store / UWP apps
+
+Store apps (Clock, Paint, Terminal, …) have no launchable `.exe` — on a clean Windows 11 the only `mspaint.exe` is a 0-byte execution-alias stub whose icon won't resolve. Launch one by pointing `exe` at its AppsFolder entry: `shell:AppsFolder\<PackageFamilyName>!App`; the dock routes `shell:` paths through `ShellExecute`. Their window is hosted by `ApplicationFrameHost.exe`, which every UWP app shares, so process-name matching can't single one out — set `title` to the app's stable window title (e.g. `Clock`) so click-again and the running pill match it by title. A `shell:` path has no shell icon, so such an entry shows a generic icon unless you give it a custom `icon` — the default **Clock** entry does exactly that, bundling the app's real icon in `assets/clock.png`.
+
 Icons are rendered in the order listed in the active profile's `programs` list. You can also reorder them by dragging icons up or down in the dock, or add/remove entries at runtime via the right-click menu (**Add app** / **Remove from panel**); all changes are saved to `config.json` immediately and take effect without a restart.
 
 ## Behavior details
 
+- **Single instance:** only one dock runs per user session. Launching again (e.g. `launch.bat` while the Start-with-Windows instance is already running) shows a short "already running" notice and exits, so a second panel can never overlap the first on hover. The guard is a session-local named mutex; it is released automatically when a process exits or is killed.
 - **Trigger zone:** outermost 2 px of the docked monitor's flush edge, clamped to that monitor, and vertically limited to the dock's centered Y-range (its configured height percentage of the monitor — default 50%), so the top-right Close (X) button and upper/lower scrollbar areas stay unobstructed. Seam positions (flush edge facing another screen) are not selectable, because there the trigger would require pixel-precise aiming — the cursor can slide across the seam onto the neighbor screen; the clamp remains as defense-in-depth.
 - **Re-anchoring:** if the docked screen disappears (unplugged, or its edge became an inner seam after a display-arrangement change), the dock automatically moves to a valid outer-edge position (right edge of the rightmost screen preferred) — no restart needed.
 - **Dwell:** the cursor must stay inside the hotzone for 200 ms continuously; quick sweeps and flicks never open the dock.
@@ -151,6 +156,7 @@ Icons are rendered in the order listed in the active profile's `programs` list. 
 ```
 main.py          dock window, polling state machine, launch/switch logic
 win32_utils.py   ctypes Win32 helpers (monitors, cursor, windows, DWM, icons)
+assets/clock.png bundled Clock app icon (used by the default Clock entry)
 config.json      profiles, app lists, settings
 requirements.txt PySide6 (pre-compiled wheels only)
 launch.bat       venv bootstrap + silent launcher
