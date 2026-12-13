@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.11"
+__version__ = "0.2.4.12"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(_SCRIPT_DIR, "config.json")
@@ -2013,13 +2013,15 @@ class AppPanelDock(QWidget):
         self._persist()
 
     # -- dialogs --------------------------------------------------------------
-    def _exec_centered_dialog(self, dialog: QDialog) -> bool:
+    def _exec_centered(self, dialog: QDialog) -> int:
         """Run ``dialog`` above the dock, centered on its monitor, polling frozen.
 
         Same placement rules as the Settings dialog / Set Title prompt: the
         dock is always-on-top, so the dialog must be raised above it, and
         hover-retract stays frozen so the dock doesn't slide away (and hide
-        its owned dialog) underneath it. Returns whether it was accepted.
+        its owned dialog) underneath it. Returns the raw ``exec()`` result
+        code — interpret it per dialog type (see ``_exec_centered_dialog``
+        and ``_confirm``).
         """
         anchor = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
         screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
@@ -2035,7 +2037,17 @@ class AppPanelDock(QWidget):
             avail.center().y() - size.height() // 2,
         )
         with self._poll_frozen():
-            return dialog.exec() == QDialog.DialogCode.Accepted
+            return dialog.exec()
+
+    def _exec_centered_dialog(self, dialog: QDialog) -> bool:
+        """``_exec_centered`` normalized to a bool for plain dialogs.
+
+        Only valid when ``exec()`` returns a ``QDialog.DialogCode``
+        (``QInputDialog``, custom ``QDialog`` subclasses). ``QMessageBox``
+        instead returns the clicked ``StandardButton`` value — compare it
+        against that button via ``_exec_centered`` (see ``_confirm``).
+        """
+        return self._exec_centered(dialog) == QDialog.DialogCode.Accepted
 
     def _prompt_profile_name(self, title: str, label: str, value: str = "") -> str | None:
         """Ask for a profile name; returns the trimmed text, or None if cancelled/empty."""
@@ -2059,7 +2071,12 @@ class AppPanelDock(QWidget):
         )
         box.setDefaultButton(QMessageBox.StandardButton.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        return self._exec_centered_dialog(box)
+        # QMessageBox.exec() returns the clicked StandardButton value
+        # (Yes = 0x4000), NOT QDialog::Accepted — comparing against
+        # Accepted made every confirmation decline (delete/import silently
+        # did nothing). Only a Yes click may confirm; No / Esc / closing
+        # the window all decline.
+        return self._exec_centered(box) == QMessageBox.StandardButton.Yes
 
     def _warn(self, title: str, text: str) -> None:
         """Informational warning dialog, centered on the dock's monitor."""
