@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.8"
+__version__ = "0.1.2.0"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -69,6 +69,14 @@ DOCK_SCREENS = ("primary", "secondary")  # which monitor the dock attaches to
 DEFAULT_DOCK_SIDE = "right"
 DEFAULT_DOCK_SCREEN = "secondary"        # = old rightmost-monitor behavior when
                                          # the secondary screen sits on the right
+#: Docking positions offered in Settings: ``(side, screen, label)``. Only
+#: outer-edge positions (flush edge on the desktop boundary) are selectable.
+DOCK_POSITIONS = (
+    ("left", "primary", "Left edge of Primary"),
+    ("right", "primary", "Right edge of Primary"),
+    ("left", "secondary", "Left edge of Secondary"),
+    ("right", "secondary", "Right edge of Secondary"),
+)
 ICON_SIZE = 32                 # icon size in logical px
 CORNER_RADIUS = 12             # panel corner radius, left side only
 ANIMATION_MS = 180             # slide-in / slide-out duration
@@ -165,6 +173,45 @@ def load_settings(path: str = CONFIG_PATH) -> dict:
         "dock_side": side,
         "dock_screen": screen,
     }
+
+
+def resolve_monitor(screen: str) -> dict | None:
+    """The monitor a dock position attaches to.
+
+    ``secondary`` falls back to the primary monitor when only one
+    monitor is connected.
+    """
+    if screen == "primary":
+        return win32.get_primary_monitor()
+    monitor = win32.get_secondary_monitor()
+    return monitor if monitor is not None else win32.get_primary_monitor()
+
+
+def dock_position_allowed(side: str, screen: str) -> bool:
+    """Whether a dock position is allowed.
+
+    Only **outer-edge** positions are allowed: the dock's flush edge must
+    sit on the virtual desktop's outer boundary (``left`` for a left dock,
+    ``right`` for a right dock). There the cursor is clamped at the edge,
+    so the auto-hide hotzone is overshoot-proof — "slide to the edge"
+    always triggers. At an inner seam the cursor can cross onto the neighbor
+    screen, so any finite trigger zone costs pixel precision; those
+    positions are disallowed. The check is geometry-based (virtual-desktop
+    boundary), not label-based, so it stays correct if the monitor
+    arrangement changes. Fails open (allowed) when monitors or
+    virtual-screen metrics can't be resolved, so a transient detection
+    failure never locks the dock out of its current spot.
+    """
+    monitor = resolve_monitor(screen)
+    if monitor is None:
+        return True
+    vs = win32.get_virtual_screen()
+    if vs is None:
+        return True
+    vx, _vy, vw, _vh = vs
+    if side == "left":
+        return monitor["left"] <= vx
+    return monitor["right"] >= vx + vw
 
 
 def save_config(
@@ -452,35 +499,42 @@ class _SettingsDialog(QDialog):
         pos_title.setStyleSheet("font-weight: bold;")
         layout.addWidget(pos_title)
 
-        self._edge_group = QButtonGroup(self)
-        edge_row = QHBoxLayout()
-        edge_row.setSpacing(16)
-        edge_row.addWidget(QLabel("Edge:"))
-        self._left_btn = QRadioButton("Left")
-        self._right_btn = QRadioButton("Right")
-        for btn in (self._left_btn, self._right_btn):
-            self._edge_group.addButton(btn)
-            edge_row.addWidget(btn)
-        (self._left_btn if settings["dock_side"] == "left" else self._right_btn).setChecked(True)
-        edge_row.addStretch(1)
-        layout.addLayout(edge_row)
+        # One radio per (edge, screen) combination. Only outer-edge positions
+        # are selectable: a position whose flush edge faces the other screen
+        # (an inner seam) can't be triggered without pixel-precise aiming, so
+        # it is grayed out with an explanation.
+        self._dock_buttons: dict[tuple[str, str], QRadioButton] = {}
+        self._dock_group = QButtonGroup(self)
+        current = (settings["dock_side"], settings["dock_screen"])
+        for side, screen, label in DOCK_POSITIONS:
+            btn = QRadioButton(label)
+            self._dock_group.addButton(btn)
+            allowed = dock_position_allowed(side, screen)
+            btn.setEnabled(allowed)
+            if not allowed:
+                btn.setToolTip(
+                    "Not available — this edge faces the other screen, so the "
+                    "auto-hide trigger can't be reached without pixel-precise "
+                    "aiming."
+                )
+            if (side, screen) == current:
+                btn.setChecked(True)
+            self._dock_buttons[(side, screen)] = btn
+            layout.addWidget(btn)
 
-        self._screen_group = QButtonGroup(self)
-        screen_row = QHBoxLayout()
-        screen_row.setSpacing(16)
-        screen_row.addWidget(QLabel("Screen:"))
-        self._primary_btn = QRadioButton("Primary")
-        self._secondary_btn = QRadioButton("Secondary")
-        for btn in (self._primary_btn, self._secondary_btn):
-            self._screen_group.addButton(btn)
-            screen_row.addWidget(btn)
-        (self._primary_btn if settings["dock_screen"] == "primary" else self._secondary_btn).setChecked(True)
-        screen_row.addStretch(1)
-        layout.addLayout(screen_row)
+        if not all(btn.isEnabled() for btn in self._dock_buttons.values()):
+            note = QLabel(
+                "Grayed-out positions aren't available: the dock's edge would "
+                "face the other screen, where the auto-hide hotzone can't be "
+                "reached without pixel-precise aiming."
+            )
+            note.setWordWrap(True)
+            note.setStyleSheet("color: #9a9a9a;")
+            layout.addWidget(note)
 
         # Connect only after the initial state is set, so building the dialog
         # never fires a (partial) change.
-        for btn in (self._left_btn, self._right_btn, self._primary_btn, self._secondary_btn):
+        for btn in self._dock_buttons.values():
             btn.toggled.connect(self._on_dock_choice)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -492,9 +546,10 @@ class _SettingsDialog(QDialog):
         self._dock.set_bar_height(value)
 
     def _on_dock_choice(self, _checked: bool) -> None:
-        side = "left" if self._left_btn.isChecked() else "right"
-        screen = "primary" if self._primary_btn.isChecked() else "secondary"
-        self._dock.set_dock_position(side, screen)
+        for (side, screen), btn in self._dock_buttons.items():
+            if btn.isChecked():
+                self._dock.set_dock_position(side, screen)
+                break
 
     def _update_label(self, value: int) -> None:
         self._value_label.setText(f"{value}%")
@@ -511,6 +566,15 @@ class AppPanelDock(QWidget):
         super().__init__()
         self._entries = entries
         self._settings = load_settings()
+        # Restrict to an allowed outer-edge dock position: a saved inner-seam
+        # position is normalized so the dock never boots into a forbidden spot.
+        if not dock_position_allowed(
+            self._settings["dock_side"], self._settings["dock_screen"]
+        ):
+            self._settings["dock_side"], self._settings["dock_screen"] = (
+                self._default_dock_position()
+            )
+            self._persist()
         self._slide = 0.0
         self._state = "hidden"  # hidden | opening | visible | closing
         self._dwell_start: float | None = None
@@ -740,16 +804,19 @@ class AppPanelDock(QWidget):
             return QIcon()
 
     # -- geometry -----------------------------------------------------------
-    def _resolve_monitor(self) -> dict | None:
-        """The monitor the dock attaches to, per the ``dock_screen`` setting.
+    def _resolve_monitor(self, screen: str | None = None) -> dict | None:
+        """The monitor the dock attaches to, per the ``dock_screen`` setting."""
+        if screen is None:
+            screen = self._settings["dock_screen"]
+        return resolve_monitor(screen)
 
-        ``secondary`` falls back to the primary monitor when only one
-        monitor is connected.
-        """
-        if self._settings["dock_screen"] == "primary":
-            return win32.get_primary_monitor()
-        monitor = win32.get_secondary_monitor()
-        return monitor if monitor is not None else win32.get_primary_monitor()
+    def _default_dock_position(self) -> tuple[str, str]:
+        """A valid outer-edge dock position, preferring the classic right dock."""
+        for side in ("right", "left"):
+            for screen in DOCK_SCREENS:
+                if dock_position_allowed(side, screen):
+                    return (side, screen)
+        return (DEFAULT_DOCK_SIDE, DEFAULT_DOCK_SCREEN)
 
     def _update_geometry(self, monitor: dict) -> None:
         """Recompute the dock rectangle from live monitor metrics."""
@@ -824,6 +891,8 @@ class AppPanelDock(QWidget):
             and screen == self._settings["dock_screen"]
         ):
             return
+        if not dock_position_allowed(side, screen):
+            return  # inner-seam position — not allowed; keep the current dock
         self._settings["dock_side"] = side
         self._settings["dock_screen"] = screen
         self._panel.side = side
@@ -844,15 +913,21 @@ class AppPanelDock(QWidget):
 
     def _poll_hidden(self, now: float) -> None:
         x, y = win32.get_cursor_pos()
-        # Trigger strip: the outermost 2 px at the dock's flush edge.
+        # Trigger strip: the outermost 2 px at the dock's flush edge,
+        # clamped to the docked monitor. The clamp matters at inner
+        # boundaries: an unbounded strip spills onto the neighbor screen,
+        # so the dock would trigger from anywhere there, then instantly
+        # retract (the cursor sits outside the dock) and re-trigger --
+        # an endless slide-in/slide-out loop.
         if self._settings["dock_side"] == "left":
             in_hotzone = (
-                x <= self._panel_left + win32.HOTZONE_PX
+                self._panel_left <= x <= self._panel_left + win32.HOTZONE_PX - 1
                 and self._panel_top <= y <= self._panel_bottom
             )
         else:
             in_hotzone = (
-                x >= self._panel_right - win32.HOTZONE_PX
+                self._panel_right - win32.HOTZONE_PX
+                <= x <= self._panel_right - 1
                 and self._panel_top <= y <= self._panel_bottom
             )
         # Never trigger while a mouse button is held (scrollbar drags,
@@ -1132,6 +1207,25 @@ def _selftest() -> int:
             f"({monitor['right'] - monitor['left']}x{monitor['bottom'] - monitor['top']})"
         )
     ok = ok and bool(monitors)
+
+    vs = win32.get_virtual_screen()
+    print(f"[{'PASS' if vs else 'FAIL'}] virtual screen: {vs}")
+    ok = ok and vs is not None
+
+    # Docking positions: only outer-edge positions are selectable; seam
+    # positions (flush edge facing the other screen) are locked out.
+    for side, screen, label in DOCK_POSITIONS:
+        allowed = dock_position_allowed(side, screen)
+        tag = "allowed" if allowed else "seam (not allowed)"
+        print(f"[INFO] position '{label}': {tag}")
+    saved_allowed = dock_position_allowed(
+        settings["dock_side"], settings["dock_screen"]
+    )
+    print(
+        f"[{'PASS' if saved_allowed else 'WARN'}] saved position "
+        f"({settings['dock_side']}/{settings['dock_screen']}) is "
+        + ("allowed" if saved_allowed else "a seam position — normalized at startup")
+    )
 
     x, y = win32.get_cursor_pos()
     print(f"[PASS] cursor position: ({x}, {y})")

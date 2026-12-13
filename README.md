@@ -2,7 +2,7 @@
 
 A lightweight, ultra-fast, auto-hiding secondary dock/launchbar for Windows 11, built with **Python + PySide6** and the built-in `ctypes` Win32 API. No Rust, no C++ compiler, no Visual Studio Build Tools — everything installs from standard pre-compiled wheels.
 
-The dock hugs a **chosen edge of a chosen monitor** (primary or secondary, left or right — set via **Settings**, default: the right edge of the secondary monitor) and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`. It never populates with arbitrary open windows.
+The dock hugs **the outer edge of a chosen monitor** (default: the right edge of the secondary monitor) and behaves like a curated launchbar / app switcher: it only ever shows the programs you list in `config.json`. It never populates with arbitrary open windows. Positions whose flush edge faces the other screen (inner seams) are not selectable — see **Docking position** below.
 
 ## Features
 
@@ -12,7 +12,7 @@ The dock hugs a **chosen edge of a chosen monitor** (primary or secondary, left 
 - **Launch-or-switch** — clicking an icon restores and focuses the app if it's already running, otherwise launches it. A small accent pill marks running apps without moving any icon.
 - **Drag to reorder** — press an icon and drag it up or down to rearrange the dock; the icon moves live under the cursor and the new order is written back to `config.json` immediately. A plain click (movement under 6 px) still launch-or-switches, and the dock never retracts mid-drag.
 - **Adjustable bar height** — right-click the dock → **Settings** opens a modal with a **Bar height** slider (25%–90% of the screen height, default 50%) that resizes the dock **in real time** as you drag, plus a reset icon (↻) that restores the default. The choice persists to `config.json`.
-- **Docking position** — the same **Settings** modal lets you pick **where the bar docks**: the **Left** or **Right** edge of the **Primary** or **Secondary** screen. Changes apply in real time; the dock re-hugs the chosen edge instantly (rounded corners, hotzone and tooltip follow it). With the default (right edge of the secondary screen) behavior matches the classic right-edge dock.
+- **Docking position** — the same **Settings** modal lets you pick **where the bar docks**: one of four options — **Left edge of Primary**, **Right edge of Primary**, **Left edge of Secondary**, **Right edge of Secondary**. Options whose flush edge faces the other screen (inner seams, e.g. right-of-primary when the secondary screen sits to the right) are **grayed out and can't be selected**: at a seam the auto-hide trigger would need pixel-precise aiming, because the cursor can slide across the seam onto the neighbor screen. Outer-edge positions are overshoot-proof — "slide the mouse to the edge" always triggers. Changes apply in real time; the dock re-hugs the chosen edge instantly (rounded corners, hotzone and tooltip follow it). With the default (right edge of the secondary screen) behavior matches the classic right-edge dock.
 - **Right-click menu** — right-clicking the dock opens a menu with **Add app** (browse for an `.exe`/`.bat`/`.cmd`/`.lnk` and add it to the panel), **Settings** (bar height + docking position), and **Close App Panel**; right-clicking an individual icon offers **Set Title** and **Remove from panel**. Changes are written back to `config.json` immediately, no restart needed.
 - **Windows 11 styling** — frameless, always-on-top, hidden from Alt+Tab and the taskbar (`Qt.Tool`), translucent dark panel with **12 px rounded corners on the side opposite the docked edge** (the docked edge sits flush against the monitor edge) and a subtle inner border. No DWM acrylic backdrop: its square surface would show through the rounded corners against light backgrounds.
 - **Fully isolated** — runs inside a local `venv` created automatically on first run; launched with `pythonw.exe` so no console window appears.
@@ -56,7 +56,7 @@ venv\Scripts\pythonw.exe main.py
 | Field | Default | Description |
 |---|---|---|
 | `settings.bar_height_pct` | `50` | Dock height as a percentage of the monitor's height. Valid range **25–90**; out-of-range or malformed values are clamped to the nearest bound. Set it via right-click → **Settings** (slider + reset icon) or by editing `config.json`. |
-| `settings.dock_side` | `"right"` | Which edge of the chosen monitor the dock hugs: `"left"` or `"right"`. The dock body stays inside the monitor; only its rounded corners move to the opposite edge. Set it via right-click → **Settings**. |
+| `settings.dock_side` | `"right"` | Which edge of the chosen monitor the dock hugs: `"left"` or `"right"`. The dock body stays inside the monitor; only its rounded corners move to the opposite edge. Set it via right-click → **Settings**. Only **outer-edge** positions are allowed: a combination whose flush edge faces the other screen (an inner seam) is rejected in **Settings** (grayed out), and a seam position saved in `config.json` is normalized to an allowed position at startup. On a single-monitor setup both edges are outer edges, so all positions are allowed. |
 | `settings.dock_screen` | `"secondary"` | Which monitor to dock on: `"primary"` or `"secondary"`. "Secondary" is the non-primary monitor closest to the primary; on a single-monitor setup it falls back to the primary. Monitor roles are detected at load time; invalid values fall back to the defaults. |
 
 ### Programs
@@ -89,7 +89,7 @@ Icons are rendered in the order listed in `config.json`. You can also reorder th
 
 ## Behavior details
 
-- **Trigger zone:** outermost 2 px of the right monitor, vertically limited to the dock's centered Y-range (its configured height percentage of the monitor — default 50%), so the top-right Close (X) button and upper/lower scrollbar areas stay unobstructed.
+- **Trigger zone:** outermost 2 px of the docked monitor's flush edge, clamped to that monitor, and vertically limited to the dock's centered Y-range (its configured height percentage of the monitor — default 50%), so the top-right Close (X) button and upper/lower scrollbar areas stay unobstructed. Seam positions (flush edge facing the other screen) are not selectable, because there the trigger would require pixel-precise aiming — the cursor can slide across the seam onto the neighbor screen; the clamp remains as defense-in-depth.
 - **Dwell:** the cursor must stay inside the hotzone for 200 ms continuously; quick sweeps and flicks never open the dock.
 - **Drag suppression:** while the left or right mouse button is held (`GetAsyncKeyState`), the dock never triggers.
 - **Hidden state:** the window is fully hidden, so it never intercepts clicks meant for underlying scrollbars or window controls.
@@ -114,7 +114,7 @@ venv/            local virtual environment (created on first run)
 
 ## Troubleshooting
 
-- **Dock doesn't appear:** make sure you have a dual-monitor setup with the secondary monitor on the **right** of the primary; the dock only attaches to the rightmost monitor.
-- **Nothing happens on hover:** move the cursor to the very outer edge (last 2 px) of the right monitor, in its vertical middle, and hold still for ~200 ms.
+- **Dock doesn't appear:** check the docking position in **Settings** (right-click the dock) — the dock attaches to the chosen edge of the chosen monitor (default: right edge of the secondary; falls back to the primary on a single-monitor setup).
+- **Nothing happens on hover:** move the cursor to the very outer edge (last 2 px) of the *docked* monitor's flush edge — e.g. the right edge when docked right — within the dock's vertical range, and hold still for ~200 ms.
 - **Why no acrylic backdrop:** the DWM acrylic surface (`DWMWA_SYSTEMBACKDROP_TYPE`) paints a square tinted rectangle behind the window; its square edges show through the panel's rounded corners whenever the background behind the dock is light. The panel's own translucency provides the frosted look instead.
 - **Self-test:** `venv\Scripts\python.exe main.py --selftest` verifies config loading, monitor detection, process enumeration and icon extraction without opening the dock.

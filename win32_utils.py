@@ -40,7 +40,7 @@ TH32CS_SNAPPROCESS = 0x00000002
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 
-#: Width (px) of the trigger strip along the outer edge of the right monitor.
+#: Width (px) of the trigger strip along the docked monitor's flush edge.
 HOTZONE_PX = 2
 
 
@@ -232,6 +232,25 @@ def get_secondary_monitor() -> dict | None:
         if best_dist is None or dist < best_dist:
             best, best_dist = monitor, dist
     return best
+
+
+def get_virtual_screen() -> tuple[int, int, int, int] | None:
+    """Bounding box of the virtual screen: ``(left, top, width, height)``.
+
+    Returns None if the metrics are unavailable. ``left`` / ``left + width``
+    are the outermost x values of the desktop — the only places the cursor can
+    be clamped against, which is what makes an outer-edge dock trigger
+    overshoot-proof.
+    """
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    if vw <= 0 or vh <= 0:
+        return None
+    return vx, vy, vw, vh
 
 
 def get_cursor_pos() -> tuple[int, int]:
