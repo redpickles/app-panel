@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.1.1.7"
+__version__ = "0.1.1.8"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -231,23 +231,28 @@ class _Panel(QWidget):
 
         r = CORNER_RADIUS
         rect = self.rect()
+        # QRect.right()/bottom() are inclusive (width - 1). The path must run
+        # to the exclusive edges, or the fill stops one column/row short and
+        # the flush monitor edge shows a 1 px gap.
+        right = rect.right() + 1
+        bottom = rect.bottom() + 1
         path = QPainterPath()
         if self.side == "left":
             # Flush against the monitor's left edge: round the right corners.
             path.moveTo(rect.left(), rect.top())
-            path.lineTo(rect.right() - r, rect.top())
-            path.quadTo(rect.right(), rect.top(), rect.right(), rect.top() + r)
-            path.lineTo(rect.right(), rect.bottom() - r)
-            path.quadTo(rect.right(), rect.bottom(), rect.right() - r, rect.bottom())
-            path.lineTo(rect.left(), rect.bottom())
+            path.lineTo(right - r, rect.top())
+            path.quadTo(right, rect.top(), right, rect.top() + r)
+            path.lineTo(right, bottom - r)
+            path.quadTo(right, bottom, right - r, bottom)
+            path.lineTo(rect.left(), bottom)
             path.lineTo(rect.left(), rect.top())
         else:
             # Flush against the monitor's right edge: round the left corners.
             path.moveTo(rect.left() + r, rect.top())
-            path.lineTo(rect.right(), rect.top())
-            path.lineTo(rect.right(), rect.bottom())
-            path.lineTo(rect.left() + r, rect.bottom())
-            path.quadTo(rect.left(), rect.bottom(), rect.left(), rect.bottom() - r)
+            path.lineTo(right, rect.top())
+            path.lineTo(right, bottom)
+            path.lineTo(rect.left() + r, bottom)
+            path.quadTo(rect.left(), bottom, rect.left(), bottom - r)
             path.lineTo(rect.left(), rect.top() + r)
             path.quadTo(rect.left(), rect.top(), rect.left() + r, rect.top())
         path.closeSubpath()
