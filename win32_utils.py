@@ -254,6 +254,42 @@ def get_virtual_screen() -> tuple[int, int, int, int] | None:
     return vx, vy, vw, vh
 
 
+def default_dock_position(default_side: str = "right") -> tuple[str, str]:
+    """A valid outer-edge dock position ``(side, device)``.
+
+    Preference: the right edge of a monitor sitting on the desktop's right
+    boundary (the primary preferred among those), then the left edge of a
+    monitor on the left boundary — the classic rightmost-edge dock on a
+    typical horizontal layout. Falls back to ``default_side`` with the
+    primary (or first) monitor when nothing resolves. Shared by the dock's
+    startup re-anchoring and ``reset_position.py`` (kill.bat failsafe).
+    """
+    monitors = get_monitors()
+    if not monitors:
+        return (default_side, "")
+    primary = get_primary_monitor()
+    fallback = primary["device"] if primary is not None else monitors[0]["device"]
+    vs = get_virtual_screen()
+    if vs is None:
+        return (default_side, fallback)
+    vx, _vy, vw, _vh = vs
+    for side in ("right", "left"):
+        candidates = [
+            m for m in monitors
+            if (m["left"] <= vx if side == "left" else m["right"] >= vx + vw)
+        ]
+        if candidates:
+            preferred = next(
+                (
+                    m for m in candidates
+                    if primary is not None and m["device"] == primary["device"]
+                ),
+                candidates[0],
+            )
+            return (side, preferred["device"])
+    return (default_side, fallback)
+
+
 def get_cursor_pos() -> tuple[int, int]:
     """Physical-pixel cursor position."""
     point = wintypes.POINT()

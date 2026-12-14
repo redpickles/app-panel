@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.13"
+__version__ = "0.2.4.15"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(_SCRIPT_DIR, "config.json")
@@ -426,36 +426,13 @@ def dock_position_allowed(side: str, device: str) -> bool:
 def default_dock_position() -> tuple[str, str]:
     """A valid outer-edge dock position ``(side, device)``.
 
-    Preference: the right edge of a monitor sitting on the desktop's right
-    boundary (the primary preferred among those), then the left edge of a
-    monitor on the left boundary — the classic rightmost-edge dock on a
-    typical horizontal layout. Falls back to the default side when nothing
-    resolves.
+    Delegates to :func:`win32_utils.default_dock_position` so the dock and
+    ``reset_position.py`` (kill.bat failsafe) share one implementation:
+    right edge of a monitor on the desktop's right boundary (primary
+    preferred), then left edge of a monitor on the left boundary; falls
+    back to the default side when nothing resolves.
     """
-    monitors = win32.get_monitors()
-    if not monitors:
-        return (DEFAULT_DOCK_SIDE, "")
-    primary = win32.get_primary_monitor()
-    fallback = primary["device"] if primary is not None else monitors[0]["device"]
-    vs = win32.get_virtual_screen()
-    if vs is None:
-        return (DEFAULT_DOCK_SIDE, fallback)
-    vx, _vy, vw, _vh = vs
-    for side in ("right", "left"):
-        candidates = [
-            m for m in monitors
-            if (m["left"] <= vx if side == "left" else m["right"] >= vx + vw)
-        ]
-        if candidates:
-            preferred = next(
-                (
-                    m for m in candidates
-                    if primary is not None and m["device"] == primary["device"]
-                ),
-                candidates[0],
-            )
-            return (side, preferred["device"])
-    return (DEFAULT_DOCK_SIDE, fallback)
+    return win32.default_dock_position(DEFAULT_DOCK_SIDE)
 
 
 def _relation_label(monitor: dict, primary: dict | None) -> str:

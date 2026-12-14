@@ -160,12 +160,15 @@ assets/clock.png bundled Clock app icon (used by the default Clock entry)
 config.json      profiles, app lists, settings
 requirements.txt PySide6 (pre-compiled wheels only)
 launch.bat       venv bootstrap + silent launcher
+kill.bat         emergency stop — force-kills the dock when it's unreachable
+reset_position.py failsafe dock-position reset used by kill.bat
 venv/            local virtual environment (created on first run)
 ```
 
 ## Troubleshooting
 
 - **Dock doesn't appear:** check the docking position in **Settings** (right-click the dock) — the dock attaches to the chosen edge of the chosen monitor; seam options are grayed out, and the dock re-anchors automatically if the current screen goes away (default: right edge of the rightmost screen).
+- **Dock unreachable (off-screen or stranded):** run **`kill.bat`** in the project folder. It (1) force-stops exactly the dock's processes — the venv wrapper + worker pair — and nothing else (other Python apps are never touched), then (2) resets the dock position in `config.json` to the failsafe default (the right edge of the rightmost monitor, falling back to the left edge) so the next launch docks somewhere reachable. Only `settings.dock_side` / `settings.dock_device` change; every other setting and program list is preserved, and the write is atomic. The single-instance lock is released when the processes die, so `launch.bat` can start it again immediately.
 - **Nothing happens on hover:** move the cursor to the very outer edge (last 2 px) of the *docked* monitor's flush edge — e.g. the right edge when docked right — within the dock's vertical range, and hold still for ~200 ms.
 - **Why no acrylic backdrop:** the DWM acrylic surface (`DWMWA_SYSTEMBACKDROP_TYPE`) paints a square tinted rectangle behind the window; its square edges show through the panel's rounded corners whenever the background behind the dock is light. The panel's own translucency provides the frosted look instead.
 - **Self-test:** `venv\Scripts\python.exe main.py --selftest` verifies config loading, monitor detection, process enumeration and icon extraction without opening the dock.
