@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 
 import win32_utils as win32
 
-__version__ = "0.2.4.15"
+__version__ = "0.2.4.16"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(_SCRIPT_DIR, "config.json")
@@ -840,6 +840,7 @@ class _AppButton(QToolButton):
         menu.addAction("Set Title").triggered.connect(
             lambda: dock._set_title(self._entry)
         )
+        menu.addMenu(dock._build_copy_menu(self._entry))
         menu.addSeparator()
         menu.addAction("Remove from panel").triggered.connect(
             lambda: dock._remove_entry(self._entry)
@@ -2388,6 +2389,52 @@ class AppPanelDock(QWidget):
         self._entries[:] = [e for e in self._entries if e is not entry]
         self._persist()
         self._refresh_active_state()
+
+    def _build_copy_menu(self, entry: dict) -> QMenu:
+        """The "Copy to profile" submenu: one item per profile.
+
+        Picking a profile copies ``entry`` into it and switches to it (see
+        :meth:`_copy_entry_to`). The active profile is grayed out — its list
+        already contains ``entry``.
+        """
+        menu = QMenu("Copy to profile")
+        for profile in self._profiles:
+            action = QAction(profile["name"], menu)
+            is_active = profile["name"] == self._active_name
+            action.setEnabled(not is_active)
+            if is_active:
+                action.setToolTip("The active profile")
+            action.triggered.connect(
+                lambda _checked=False, n=profile["name"]: self._copy_entry_to(
+                    entry, n
+                )
+            )
+            menu.addAction(action)
+        return menu
+
+    def _copy_entry_to(self, entry: dict, profile_name: str) -> None:
+        """Append a copy of ``entry`` to ``profile_name`` and switch to it.
+
+        The copy is a standalone dict with its own ``match`` list, so later
+        edits to one copy don't affect the other. If the target already
+        lists the same program (same :func:`_entry_path_key`), the copy is
+        refused with a warning — no duplicate icon, no switch.
+        """
+        profile = self._profile_by_name(profile_name)
+        if profile is None or profile_name == self._active_name:
+            return
+        key = _entry_path_key(entry)
+        if key and any(_entry_path_key(other) == key for other in profile["entries"]):
+            self._warn(
+                "Copy to profile",
+                f"'{entry.get('name', '')}' is already in '{profile_name}'.",
+            )
+            return
+        clone = dict(entry)
+        clone["match"] = list(entry.get("match", []))
+        profile["entries"].append(clone)
+        self._persist()
+        self._switch_profile(profile_name)
 
     def _quit(self) -> None:
         app = QApplication.instance()

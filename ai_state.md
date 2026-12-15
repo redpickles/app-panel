@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11. It hugs **the outer edge of a chosen monitor** as a **curated launchbar** — never arbitrary windows. Inner-seam positions are forbidden. Current version **0.2.4.15** (per-version history in git log).
+App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11. It hugs **the outer edge of a chosen monitor** as a **curated launchbar** — never arbitrary windows. Inner-seam positions are forbidden. Current version **0.2.4.16** (per-version history in git log).
 
 ## Stack & Architecture
 
@@ -12,7 +12,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11.
 
 ### Files
 
-- `main.py` — dock window, animation, launch/switch, active-pill, runtime add/remove, profiles submenu, Settings modal, backup export/import, `--selftest`.
+- `main.py` — dock window, animation, launch/switch, active-pill, runtime add/remove, copy-app-to-profile (icon menu), profiles submenu, Settings modal, backup export/import, `--selftest`.
 - `win32_utils.py` — ctypes helpers: monitors, virtual-screen metrics, cursor/mouse state, window/process/title enumeration, DWM dark mode, icons, launch, autostart registry, `default_dock_position()` (failsafe position; shared with reset_position.py).
 - `config.json` — user's live program list (gitignored runtime state; preserve — never rewrite manually). `config.json.example` — shipped template.
 - `requirements.txt`, `launch.bat`, `venv/`.
@@ -23,7 +23,7 @@ App Panel is a lightweight, auto-hiding secondary dock/launchbar for Windows 11.
 
 - Verified at 0.2.4.15: self-test passes; `kill.bat` + `reset_position.py` verified end-to-end (kill pair, config reset byte-identical to app-written format, relaunch OK) plus 7 sandbox cases. Offscreen suite counts in `docs/gotchas.md`.
 - **v0.2.4.12/13 fixes (regression-tested):** confirm dialogs declined every click; right-clicking a profile dismissed the whole menu chain. Details: `docs/gotchas.md`.
-- Live `config.json`: 3 profiles (General, AI, Graphics), active General. One dock running (wrapper+worker pair; venv `pythonw.exe` is a launcher stub — `docs/gotchas.md`). No known blockers.
+- Live `config.json`: 3 profiles (General, AI, Graphics), active AI. One dock running (wrapper+worker pair; venv `pythonw.exe` is a launcher stub — `docs/gotchas.md`). No known blockers.
 
 ## Decisions & Gotchas
 
